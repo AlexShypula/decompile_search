@@ -23,6 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
     python3-dev \
+    libst6 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -46,12 +47,24 @@ RUN pip install --no-cache-dir \
     pandas \
     scikit-learn \
     seaborn \
-    tqdm
+    tqdm \
+    ghidrecomp
 
 # Set environment variables if needed
 ENV PYTHONPATH=/workspace:${PYTHONPATH}
 # Set JAVA_HOME environment variable for Amazon Corretto
 ENV JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto
+
+# Download and install Ghidra 11.3.2
+RUN mkdir -p /opt/ghidra && \
+    wget -q https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.3.2_build/ghidra_11.3.2_PUBLIC_20250415.zip -O /tmp/ghidra.zip && \
+    unzip -q /tmp/ghidra.zip -d /opt && \
+    mv /opt/ghidra_11.3.2_PUBLIC/* /opt/ghidra/ && \
+    rm -rf /opt/ghidra_11.3.2_PUBLIC && \
+    rm /tmp/ghidra.zip && \
+    chmod +x /opt/ghidra/ghidraRun
+
+ENV GHIDRA_INSTALL_DIR=/opt/ghidra
 
 # Create a non-root user with sudo access (optional but recommended for VSCode devcontainers)
 ARG USERNAME=vscode
