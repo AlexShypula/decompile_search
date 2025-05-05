@@ -30,6 +30,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN ln -sf /usr/bin/python3 /usr/bin/python && \
     ln -sf /usr/bin/pip3 /usr/bin/pip
 
+# Download and install Amazon Corretto 21 JDK
+RUN wget -O /tmp/amazon-corretto-21.deb https://corretto.aws/downloads/latest/amazon-corretto-21-x64-linux-jdk.deb && \
+    apt-get update && \
+    apt-get install -y /tmp/amazon-corretto-21.deb && \
+    rm /tmp/amazon-corretto-21.deb && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
 # Install any additional Python dependencies you might need
 RUN pip install --no-cache-dir \
     black \
@@ -40,9 +48,10 @@ RUN pip install --no-cache-dir \
     seaborn \
     tqdm
 
-
 # Set environment variables if needed
 ENV PYTHONPATH=/workspace:${PYTHONPATH}
+# Set JAVA_HOME environment variable for Amazon Corretto
+ENV JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto
 
 # Create a non-root user with sudo access (optional but recommended for VSCode devcontainers)
 ARG USERNAME=vscode
