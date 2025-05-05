@@ -1,0 +1,43 @@
+{
+  "name": "HuggingFace Transformers PyTorch GPU",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  // Set container-specific settings
+  "settings": {
+    "python.defaultInterpreterPath": "/usr/local/bin/python",
+    "python.linting.enabled": true,
+    "python.linting.pylintEnabled": true,
+    "python.formatting.blackPath": "/usr/local/bin/black",
+    "python.formatting.provider": "black",
+    "editor.formatOnSave": true,
+    "terminal.integrated.defaultProfile.linux": "bash"
+  },
+  // Add the IDs of extensions you want installed when the container is created
+  "extensions": [
+    "ms-python.python",
+    "ms-python.vscode-pylance",
+    "ms-toolsai.jupyter",
+    "ms-azuretools.vscode-docker"
+  ],
+  // Use 'forwardPorts' to make a list of ports inside the container available locally
+  // "forwardPorts": [8888],
+  // Use 'postCreateCommand' to run commands after the container is created
+  // "postCreateCommand": "pip install -e .",
+  // Run as a non-root user (if you uncommented the USER line in Dockerfile)
+  // "remoteUser": "vscode",
+  // Mounts for data and cache
+  "mounts": [
+    // "source=/home/alex/Documents/PennPhD/decompile_search,target=/workspaces/decompile_search,type=bind,consistency=cached",
+    "source=/home/data1/decompile_search_data,target=/workspaces/decompile_search/data,type=bind,consistency=cached"
+  ],
+  // Environment variables for HF cache
+  "containerEnv": {
+    "HF_HOME": "/workspaces/decompile_search/data/hf_cache"
+  },
+  // Leverage GPU capabilities
+  "runArgs": [
+    "--gpus=all"
+  ]
+}
