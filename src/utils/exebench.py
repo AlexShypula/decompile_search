@@ -70,6 +70,24 @@ class CompileAndLinkAssembler:
         Returns:
             Path to the compiled executable
         """
+        
+        # check if any are None, if so replace with empty string
+        import warnings
+        if c_deps is None:
+            warnings.warn("c_deps is None, replacing with empty string")
+            c_deps = ""
+        if dummy_func is None:
+            warnings.warn("dummy_func is None, replacing with empty string")
+            dummy_func = ""
+        if func_def is None:
+            warnings.warn("func_def is None, replacing with empty string")
+            func_def = ""
+        if cpp_wrapper is None:
+            warnings.warn("cpp_wrapper is None, replacing with empty string")
+            cpp_wrapper = ""
+            
+            
+        
         # Create a single C file with all definitions, declarations, and implementations
         combined_header = f"""
 // Forward declarations and type definitions
@@ -96,7 +114,7 @@ class CompileAndLinkAssembler:
                 # Create the final executable by compiling just the wrapper
                 with self._get_tmp_path(content=None, suffix='.x', delete=False) as executable_path:
                     # Prepare compiler flags
-                    flags = compiler_flags or "-O2"
+                    flags = compiler_flags or "-O0"
                     
                     # Compile directly to executable using fcommon flag
                     cmd = f'g++ -fpermissive -fcommon {flags} -I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH} -o {executable_path} {cpp_file}'
