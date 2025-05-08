@@ -6,7 +6,7 @@ import re
 from datasets import load_dataset
 from src.utils.exebench import ExebenchEvaluator, diff_io, exebench_dict_to_dict
 
-SKIP_SYNTH_TESTS = True
+SKIP_SYNTH_TESTS = False
 SKIP_REAL_TESTS = False
 
 class TestExebenchEvaluator:
