@@ -431,93 +431,102 @@ class ExebenchEvaluator:
                             dummy_func_idx=dummy_func_idx, is_reference=False, func_def=decompiled_func)
     
     def _decompile(self, binary_path) -> Dict[str, Dict[str, Any]]:
-        # Create two different output directories for the two runs
-        decomp_dir = '/tmp/ghidra_decompile_output'
-        header_dir = '/tmp/ghidra_header_output'
+        """Decompile an executable and extract functions.
         
-        # Clean up existing directories
-        subprocess.run(f"rm -rf {decomp_dir}", shell=True)
-        subprocess.run(f"rm -rf {header_dir}", shell=True)
+        This method uses ghidrecomp to decompile a binary executable into C code.
+        It performs two separate decompilation runs:
+        1. One with --cppexport flag to generate a header file
+        2. One standard run to get individual function decompilations
         
-        # First run: Use --cppexport flag to generate header file
-        subprocess.run(f"ghidrecomp {binary_path} -o {header_dir} --cppexport", shell=True)
-        
-        # Second run: Standard decompilation for individual functions
-        subprocess.run(f"ghidrecomp {binary_path} -o {decomp_dir}", shell=True)
+        Args:
+            binary_path: Path to the binary executable to decompile
+            
+        Returns:
+            Dictionary containing:
+                - 'header': The C header file content
+                - 'functions': Dictionary of decompiled functions with metadata
+        """
+        # Create temporary directories for decompilation outputs
+        with tempfile.TemporaryDirectory() as decomp_dir, tempfile.TemporaryDirectory() as header_dir:
+            # First run: Use --cppexport flag to generate header file
+            subprocess.run(f"ghidrecomp {binary_path} -o {header_dir} --cppexport", shell=True, check=True)
+            
+            # Second run: Standard decompilation for individual functions
+            subprocess.run(f"ghidrecomp {binary_path} -o {decomp_dir}", shell=True, check=True)
 
-        result = {}  # Main result dictionary
-        functions = {}  # New separate dictionary for functions
-        
-        # Find the single header file - scan through the entire directory structure
-        header_content = None
-        for root, _, files in os.walk(header_dir):
-            for file in files:
-                if file.endswith('.h'):
-                    header_path = os.path.join(root, file)
-                    with open(header_path, 'r') as f:
-                        header_content = f.read()
-                    # Break once we find the first header file
+            result = {}  # Main result dictionary
+            functions = {}  # Separate dictionary for functions
+            
+            # Find the header file - scan through the entire directory structure
+            header_content = None
+            for root, _, files in os.walk(header_dir):
+                for file in files:
+                    if file.endswith('.h'):
+                        header_path = os.path.join(root, file)
+                        with open(header_path, 'r') as f:
+                            header_content = f.read()
+                        # Break once we find the first header file
+                        break
+                if header_content:
+                    # Stop searching once we've found a header file
                     break
-            if header_content:
-                # Stop searching once we've found a header file
-                break
-        
-        # Fail if no header file was found
-        if not header_content:
-            raise RuntimeError(f"No header file found for binary {binary_path}. Decompilation requires a header file.")
-        
-        # Store only the header content as requested
-        result['header'] = header_content
-        
-        # Process decompiled functions from second run
-        # Find all binary directories in the decompile output
-        bin_dirs = glob.glob(os.path.join(decomp_dir, 'bins', '*'))
-        
-        if not bin_dirs:
-            raise RuntimeError(f"No binary directories found in {decomp_dir}")
             
-        if len(bin_dirs) > 1:
-            # Log a warning but continue with the first one
-            print(f"Warning: Multiple binary directories found in {decomp_dir}")
+            # Fail if no header file was found
+            if not header_content:
+                raise RuntimeError(f"No header file found for binary {binary_path}. Decompilation requires a header file.")
             
-        bin_dir = bin_dirs[0]
+            # Store the header content
+            result['header'] = header_content
+            
+            # Process decompiled functions from second run
+            # Find all binary directories in the decompile output
+            bin_dirs = glob.glob(os.path.join(decomp_dir, 'bins', '*'))
+            
+            if not bin_dirs:
+                raise RuntimeError(f"No binary directories found in {decomp_dir}")
                 
-        # Get the binary name from the directory
-        binary_name = os.path.basename(bin_dir)
-        
-        # Get all .c files in the decomps directory
-        decomps_path = os.path.join(bin_dir, 'decomps')
-        if not os.path.exists(decomps_path):
-            raise RuntimeError(f"Decomps directory not found: {decomps_path}")
-            
-        decomp_files = glob.glob(os.path.join(decomps_path, '*.c'))
-        
-        # Process each decompiled file
-        for file_path in decomp_files:
-            file_name = os.path.basename(file_path)
-            # Extract function name and address from the filename
-            match = re.match(r'([^-]+)-([0-9a-f]+)\.c', file_name)
-            
-            if match:
-                func_name = match.group(1)
-                address = match.group(2)
+            if len(bin_dirs) > 1:
+                # Log a warning but continue with the first one
+                print(f"Warning: Multiple binary directories found in {decomp_dir}")
                 
-                # Read the file content
-                with open(file_path, 'r') as f:
-                    content = f.read()
+            bin_dir = bin_dirs[0]
+                    
+            # Get the binary name from the directory
+            binary_name = os.path.basename(bin_dir)
+            
+            # Get all .c files in the decomps directory
+            decomps_path = os.path.join(bin_dir, 'decomps')
+            if not os.path.exists(decomps_path):
+                raise RuntimeError(f"Decomps directory not found: {decomps_path}")
                 
-                # Store in the functions dictionary
-                functions[func_name] = {
-                    'address': address,
-                    'code': content,
-                    'file_path': file_path,
-                    'header': header_content  # Include header with each function
-                }
-        
-        # Add the functions dictionary to the result
-        result['functions'] = functions
-        
-        return result
+            decomp_files = glob.glob(os.path.join(decomps_path, '*.c'))
+            
+            # Process each decompiled file
+            for file_path in decomp_files:
+                file_name = os.path.basename(file_path)
+                # Extract function name and address from the filename
+                match = re.match(r'([^-]+)-([0-9a-f]+)\.c', file_name)
+                
+                if match:
+                    func_name = match.group(1)
+                    address = match.group(2)
+                    
+                    # Read the file content
+                    with open(file_path, 'r') as f:
+                        content = f.read()
+                    
+                    # Store in the functions dictionary (without duplicating the header)
+                    functions[func_name] = {
+                        'address': address,
+                        'code': content,
+                        'file_path': file_path
+                    }
+            
+            # Add the functions dictionary to the result
+            result['functions'] = functions
+            
+            # Return the result (directories will be automatically cleaned up when exiting the with block)
+            return result
         
     def decompile_executable(self, data_type=None, test_case_idx=0, compiler_flags=None) -> Dict[str, Dict[str, Any]]:
         """Decompile an executable and extract functions.
