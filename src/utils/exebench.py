@@ -24,7 +24,7 @@ class GenericCache:
         return f"{is_reference}_{is_synthetic}_{flags}_{idx}_{hashed_func_def}"
     
     def _get_value(self, is_reference, is_synthetic, flags, idx, func_def = None): 
-        return self.cache.get(self.make_key(is_reference, is_synthetic, flags, idx))
+        return self.cache.get(self.make_key(is_reference, is_synthetic, flags, idx, func_def))
 
     def _set_value(self, is_reference, is_synthetic, flags, idx, value, func_def = None):
         self.cache[self.make_key(is_reference, is_synthetic, flags, idx, func_def)] = value
@@ -431,15 +431,45 @@ class ExebenchEvaluator:
                             dummy_func_idx=dummy_func_idx, is_reference=False, func_def=decompiled_func)
     
     def _decompile(self, binary_path) -> Dict[str, Dict[str, Any]]:
+        # Create two different output directories for the two runs
         decomp_dir = '/tmp/ghidra_decompile_output'
+        header_dir = '/tmp/ghidra_header_output'
         
-        # Run ghidrecomp using subprocess instead of shell command
-        import subprocess
+        # Clean up existing directories
         subprocess.run(f"rm -rf {decomp_dir}", shell=True)
+        subprocess.run(f"rm -rf {header_dir}", shell=True)
+        
+        # First run: Use --cppexport flag to generate header file
+        subprocess.run(f"ghidrecomp {binary_path} -o {header_dir} --cppexport", shell=True)
+        
+        # Second run: Standard decompilation for individual functions
         subprocess.run(f"ghidrecomp {binary_path} -o {decomp_dir}", shell=True)
 
-        decompiled_dict = {}
+        result = {}  # Main result dictionary
+        functions = {}  # New separate dictionary for functions
         
+        # Find the single header file - scan through the entire directory structure
+        header_content = None
+        for root, _, files in os.walk(header_dir):
+            for file in files:
+                if file.endswith('.h'):
+                    header_path = os.path.join(root, file)
+                    with open(header_path, 'r') as f:
+                        header_content = f.read()
+                    # Break once we find the first header file
+                    break
+            if header_content:
+                # Stop searching once we've found a header file
+                break
+        
+        # Fail if no header file was found
+        if not header_content:
+            raise RuntimeError(f"No header file found for binary {binary_path}. Decompilation requires a header file.")
+        
+        # Store only the header content as requested
+        result['header'] = header_content
+        
+        # Process decompiled functions from second run
         # Find all binary directories in the decompile output
         bin_dirs = glob.glob(os.path.join(decomp_dir, 'bins', '*'))
         
@@ -476,16 +506,36 @@ class ExebenchEvaluator:
                 with open(file_path, 'r') as f:
                     content = f.read()
                 
-                # Store in dictionary
-                decompiled_dict[func_name] = {
+                # Store in the functions dictionary
+                functions[func_name] = {
                     'address': address,
                     'code': content,
-                    'file_path': file_path
+                    'file_path': file_path,
+                    'header': header_content  # Include header with each function
                 }
         
-        return decompiled_dict
+        # Add the functions dictionary to the result
+        result['functions'] = functions
+        
+        return result
         
     def decompile_executable(self, data_type=None, test_case_idx=0, compiler_flags=None) -> Dict[str, Dict[str, Any]]:
+        """Decompile an executable and extract functions.
+        
+        This method decompiles the executable and extracts all functions along with
+        the header file needed for compilation.
+        
+        Args:
+            data_type: 'synthetic', 'real', or None (uses first available if None)
+            test_case_idx: Index of test case to use (default: 0)
+            compiler_flags: Optional compiler flags to use during compilation
+            
+        Returns:
+            Dictionary with the following structure:
+                - 'header': Header file information
+                - 'functions': Dictionary of decompiled functions
+                - 'matching_function': Information about the matching function (if found)
+        """
         # Get the executable path
         executable = self._get_executable(
             data_type=data_type,
@@ -495,16 +545,16 @@ class ExebenchEvaluator:
         )
         
         # Run decompilation
-        decompiled_dict = self._decompile(executable)
+        result = self._decompile(executable)
         
         # Try to find the matching function if available
-        matching_function = self.find_decompiled_function(decompiled_dict)
+        matching_function = self.find_decompiled_function(result)
         
         # Add the matching function to the result if found
         if matching_function:
-            decompiled_dict['matching_function'] = matching_function
+            result['matching_function'] = matching_function
         
-        return decompiled_dict
+        return result
     
     def find_decompiled_function(self, decompiled_funcs=None, data_type=None, test_case_idx=0, compiler_flags=None) -> Dict[str, Any]:
         """Find the decompiled function that matches the current function name.
@@ -526,6 +576,8 @@ class ExebenchEvaluator:
                 - 'address': Memory address of the function in the binary
                 - 'code': Decompiled C code of the function
                 - 'file_path': Path to the decompiled C file on disk
+                - 'header': Header file content
+                - 'header_path': Path to the header file
             Returns None if no matching function is found
         """
         # If no decompiled funcs provided, run decompilation
@@ -538,11 +590,12 @@ class ExebenchEvaluator:
         
         func_name = self.func_name
         
-        # Only do exact match
-        if func_name in decompiled_funcs:
+        # Check if functions dictionary exists in the result
+        if 'functions' in decompiled_funcs and func_name in decompiled_funcs['functions']:
+            # Return function info with name included
             return {
                 'name': func_name,
-                **decompiled_funcs[func_name]
+                **decompiled_funcs['functions'][func_name]
             }
         
         # If no match is found, return None
