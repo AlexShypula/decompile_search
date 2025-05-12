@@ -373,6 +373,51 @@ Disassembly of section .fini:"""
         assert dis_O2 != dis_O0, "-O2 disassembly should be different from -O0 disassembly."
         assert dis_O3 != dis_O0, "-O3 disassembly should be different from -O0 disassembly."
         assert dis_O3 != dis_O2, "-O3 disassembly should be different from -O2 disassembly (usually the case)."
-    
-    
-    
+
+    @pytest.mark.skipif(SKIP_SYNTH_TESTS, reason="Skipping synthetic tests")
+    def test_decompile_executable(self, exebench_row):
+        """Test the decompile_executable method to verify it can decompile a binary and extract functions."""
+        # Initialize the evaluator
+        evaluator = ExebenchEvaluator(exebench_row)
+        
+        # Compile a reference executable (synthetic data)
+        evaluator.compile_reference(data_type='synthetic', dummy_func_idx=0)
+        
+        # Decompile the executable
+        decompiled_funcs = evaluator.decompile_executable(data_type='synthetic')
+        
+        # Verify that we got a dictionary of decompiled functions
+        assert isinstance(decompiled_funcs, dict), "decompile_executable should return a dictionary"
+        assert len(decompiled_funcs) > 0, "Should have found at least one decompiled function"
+        
+        # Print function names found
+        print(f"Function name being searched: {evaluator.func_name}")
+        print(f"Decompiled functions: {list(decompiled_funcs.keys())}")
+        
+        # Check that the matching function was automatically included in the result
+        assert 'matching_function' in decompiled_funcs, "decompile_executable should now include matching_function in the result"
+        matching_func = decompiled_funcs['matching_function']
+        
+        # Verify the matching function is correct
+        assert matching_func is not None, f"Could not find an exact match for function '{evaluator.func_name}'"
+        assert matching_func['name'] == evaluator.func_name, "Function name should match exactly"
+            
+        # Verify structure of the matching function
+        assert 'code' in matching_func, "Matching function should contain 'code'"
+        assert 'address' in matching_func, "Matching function should contain 'address'"
+        assert 'file_path' in matching_func, "Matching function should contain 'file_path'"
+        
+        # Print the match details
+        print(f"\nFound exact matching function: {matching_func['name']}")
+        print(f"Original function name: {evaluator.func_name}")
+        print(f"\nDecompiled code:")
+        print(matching_func)
+        
+        # Verify that there's actual code content in the decompiled function
+        assert matching_func['code'].strip(), "Decompiled code should not be empty"
+        
+        # For backward compatibility, ensure find_decompiled_function still works separately
+        direct_matching_func = evaluator.find_decompiled_function(decompiled_funcs=decompiled_funcs, data_type='synthetic')
+        assert direct_matching_func is not None, "find_decompiled_function should still work separately"
+        assert direct_matching_func['name'] == evaluator.func_name, "Function name from direct call should match exactly"
+

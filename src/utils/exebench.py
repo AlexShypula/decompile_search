@@ -8,6 +8,7 @@ import contextlib
 from pathlib import Path
 from typing import Dict, List, Tuple, Union, Optional, Any
 from ast import literal_eval
+import glob
 
 # Constants for include paths (mirroring notebook setup)
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
@@ -429,6 +430,124 @@ class ExebenchEvaluator:
         return self._compile(data_type=data_type, compiler_flags=compiler_flags, 
                             dummy_func_idx=dummy_func_idx, is_reference=False, func_def=decompiled_func)
     
+    def _decompile(self, binary_path) -> Dict[str, Dict[str, Any]]:
+        decomp_dir = '/tmp/ghidra_decompile_output'
+        
+        # Run ghidrecomp using subprocess instead of shell command
+        import subprocess
+        subprocess.run(f"rm -rf {decomp_dir}", shell=True)
+        subprocess.run(f"ghidrecomp {binary_path} -o {decomp_dir}", shell=True)
+
+        decompiled_dict = {}
+        
+        # Find all binary directories in the decompile output
+        bin_dirs = glob.glob(os.path.join(decomp_dir, 'bins', '*'))
+        
+        if not bin_dirs:
+            raise RuntimeError(f"No binary directories found in {decomp_dir}")
+            
+        if len(bin_dirs) > 1:
+            # Log a warning but continue with the first one
+            print(f"Warning: Multiple binary directories found in {decomp_dir}")
+            
+        bin_dir = bin_dirs[0]
+                
+        # Get the binary name from the directory
+        binary_name = os.path.basename(bin_dir)
+        
+        # Get all .c files in the decomps directory
+        decomps_path = os.path.join(bin_dir, 'decomps')
+        if not os.path.exists(decomps_path):
+            raise RuntimeError(f"Decomps directory not found: {decomps_path}")
+            
+        decomp_files = glob.glob(os.path.join(decomps_path, '*.c'))
+        
+        # Process each decompiled file
+        for file_path in decomp_files:
+            file_name = os.path.basename(file_path)
+            # Extract function name and address from the filename
+            match = re.match(r'([^-]+)-([0-9a-f]+)\.c', file_name)
+            
+            if match:
+                func_name = match.group(1)
+                address = match.group(2)
+                
+                # Read the file content
+                with open(file_path, 'r') as f:
+                    content = f.read()
+                
+                # Store in dictionary
+                decompiled_dict[func_name] = {
+                    'address': address,
+                    'code': content,
+                    'file_path': file_path
+                }
+        
+        return decompiled_dict
+        
+    def decompile_executable(self, data_type=None, test_case_idx=0, compiler_flags=None) -> Dict[str, Dict[str, Any]]:
+        # Get the executable path
+        executable = self._get_executable(
+            data_type=data_type,
+            test_case_idx=test_case_idx,
+            is_reference=True,
+            compiler_flags=compiler_flags
+        )
+        
+        # Run decompilation
+        decompiled_dict = self._decompile(executable)
+        
+        # Try to find the matching function if available
+        matching_function = self.find_decompiled_function(decompiled_dict)
+        
+        # Add the matching function to the result if found
+        if matching_function:
+            decompiled_dict['matching_function'] = matching_function
+        
+        return decompiled_dict
+    
+    def find_decompiled_function(self, decompiled_funcs=None, data_type=None, test_case_idx=0, compiler_flags=None) -> Dict[str, Any]:
+        """Find the decompiled function that matches the current function name.
+        
+        This method searches through a dictionary of decompiled functions to find the one
+        that matches the function name (self.func_name). If no decompiled functions dictionary
+        is provided, it will automatically decompile the reference executable and search in
+        the resulting functions.
+        
+        Args:
+            decompiled_funcs: Dictionary of decompiled functions (if None, will call decompile_executable)
+            data_type: 'synthetic', 'real', or None (uses first available if None)
+            test_case_idx: Index of test case to use (default: 0)
+            compiler_flags: Optional compiler flags to use during compilation
+            
+        Returns:
+            Dictionary with the decompiled function information containing:
+                - 'name': The function name
+                - 'address': Memory address of the function in the binary
+                - 'code': Decompiled C code of the function
+                - 'file_path': Path to the decompiled C file on disk
+            Returns None if no matching function is found
+        """
+        # If no decompiled funcs provided, run decompilation
+        if decompiled_funcs is None:
+            decompiled_funcs = self.decompile_executable(
+                data_type=data_type,
+                test_case_idx=test_case_idx,
+                compiler_flags=compiler_flags
+            )
+        
+        func_name = self.func_name
+        
+        # Only do exact match
+        if func_name in decompiled_funcs:
+            return {
+                'name': func_name,
+                **decompiled_funcs[func_name]
+            }
+        
+        # If no match is found, return None
+        return None
+    
     def _compile_implementation(self, deps, dummy_func, func_signature, func_def, wrapper, compiler_flags) -> Path:
         """Compile an implementation.
         
@@ -705,15 +824,25 @@ class ExebenchEvaluator:
         }
     
     def evaluate_functional_correctness(self, decompiled_func, data_type='both', compiler_flags=None) -> Dict[str, Any]:
-        """Evaluate functional correctness of decompiled function.
+        """Evaluate functional correctness of decompiled function against reference implementation.
+        
+        This method provides a comprehensive assessment of the decompiled function's correctness
+        by running it against all available test cases and comparing outputs with the reference
+        implementation. It also calculates success rates and provides detailed comparison data.
         
         Args:
-            decompiled_func: Decompiled function definition
-            data_type: 'synthetic', 'real', or 'both'
-            compiler_flags: Optional compiler flags
+            decompiled_func: Decompiled function definition (C code)
+            data_type: 'synthetic', 'real', or 'both' to evaluate different types of test cases
+            compiler_flags: Optional compiler flags to use during compilation
             
         Returns:
-            Dictionary with evaluation results
+            Dictionary with evaluation results where each key is a data type and values contain:
+                - 'success': Boolean indicating if all test cases passed
+                - 'percentage': Percentage of test cases that passed
+                - 'comparison_data': Detailed comparison with test case results
+                
+            If both synthetic and real test cases are evaluated, a 'combined' key is included
+            with the overall success rate and percentage.
         """
         results = {}
         
