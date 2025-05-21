@@ -14,27 +14,35 @@ import glob
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
 _SYNTH_LIBS_PATH = "/workspaces/decompile_search/data/exebench/exebench/"
 
+
 class GenericCache:
     """Cache for compiled executables."""
+
     def __init__(self):
         self.cache = {}
 
-    def make_key(self, is_reference, is_synthetic, flags, idx, func_def = None):
+    def make_key(self, is_reference, is_synthetic, flags, idx, func_def=None):
         hashed_func_def = hash(func_def) if func_def else None
         return f"{is_reference}_{is_synthetic}_{flags}_{idx}_{hashed_func_def}"
-    
-    def _get_value(self, is_reference, is_synthetic, flags, idx, func_def = None): 
-        return self.cache.get(self.make_key(is_reference, is_synthetic, flags, idx, func_def))
 
-    def _set_value(self, is_reference, is_synthetic, flags, idx, value, func_def = None):
-        self.cache[self.make_key(is_reference, is_synthetic, flags, idx, func_def)] = value
+    def _get_value(self, is_reference, is_synthetic, flags, idx, func_def=None):
+        return self.cache.get(
+            self.make_key(is_reference, is_synthetic, flags, idx, func_def)
+        )
+
+    def _set_value(self, is_reference, is_synthetic, flags, idx, value, func_def=None):
+        self.cache[self.make_key(is_reference, is_synthetic, flags, idx, func_def)] = (
+            value
+        )
+
 
 class ReferenceCache(GenericCache):
     """Cache for reference executables or test case outputs."""
+
     def __init__(self):
         super().__init__()
 
-    def get(self, is_synthetic, flags, idx, func_def=None): 
+    def get(self, is_synthetic, flags, idx, func_def=None):
         # because it is reference, we shouldn't need to explicitly set the func_def
         return self._get_value(False, is_synthetic, flags, idx, func_def=None)
 
@@ -42,12 +50,14 @@ class ReferenceCache(GenericCache):
         # because it is reference, we shouldn't need to explicitly set the func_def
         self._set_value(False, is_synthetic, flags, idx, value, func_def=None)
 
+
 class DecompiledCache(GenericCache):
     """Cache for decompiled executables or test case outputs."""
+
     def __init__(self):
         super().__init__()
 
-    def get(self, is_synthetic, flags, idx, func_def): 
+    def get(self, is_synthetic, flags, idx, func_def):
         return self._get_value(True, is_synthetic, flags, idx, func_def)
 
     def set(self, is_synthetic, flags, idx, value, func_def):
@@ -56,10 +66,18 @@ class DecompiledCache(GenericCache):
 
 class CompileAndLinkAssembler:
     """Class to compile and link code."""
-    
-    def __call__(self, c_deps, dummy_func, func_c_signature, func_def, cpp_wrapper, compiler_flags=None) -> Path:
+
+    def __call__(
+        self,
+        c_deps,
+        dummy_func,
+        func_c_signature,
+        func_def,
+        cpp_wrapper,
+        compiler_flags=None,
+    ) -> Path:
         """Compile and link code to create an executable.
-        
+
         Args:
             c_deps: C dependencies (includes, typedefs, etc.)
             dummy_func: Dummy function implementations
@@ -67,13 +85,14 @@ class CompileAndLinkAssembler:
             func_def: Function definition
             cpp_wrapper: C++ wrapper code
             compiler_flags: Optional compiler flags
-            
+
         Returns:
             Path to the compiled executable
         """
-        
+
         # check if any are None, if so replace with empty string
         import warnings
+
         if c_deps is None:
             warnings.warn("c_deps is None, replacing with empty string")
             c_deps = ""
@@ -86,9 +105,7 @@ class CompileAndLinkAssembler:
         if cpp_wrapper is None:
             warnings.warn("cpp_wrapper is None, replacing with empty string")
             cpp_wrapper = ""
-            
-            
-        
+
         # Create a single C file with all definitions, declarations, and implementations
         combined_header = f"""
 // Forward declarations and type definitions
@@ -101,48 +118,52 @@ class CompileAndLinkAssembler:
 {func_def}
 """
         # Save this to a header file
-        with self._get_tmp_path(content=combined_header, suffix='.h') as header_file:
+        with self._get_tmp_path(content=combined_header, suffix=".h") as header_file:
             # Modify the wrapper to directly include our custom header file
             # Replace the include path in the wrapper with our header file path
             modified_cpp_wrapper = re.sub(
-                r'#include\s+\"[^\"]+\.c\"',  # Match any #include "*.c" pattern
+                r"#include\s+\"[^\"]+\.c\"",  # Match any #include "*.c" pattern
                 f'#include "{header_file}"',
-                cpp_wrapper
+                cpp_wrapper,
             )
-            
+
             # Write the modified wrapper to a file
-            with self._get_tmp_path(content=modified_cpp_wrapper, suffix='.cpp') as cpp_file:
+            with self._get_tmp_path(
+                content=modified_cpp_wrapper, suffix=".cpp"
+            ) as cpp_file:
                 # Create the final executable by compiling just the wrapper
-                with self._get_tmp_path(content=None, suffix='.x', delete=False) as executable_path:
+                with self._get_tmp_path(
+                    content=None, suffix=".x", delete=False
+                ) as executable_path:
                     # Prepare compiler flags
                     flags = compiler_flags or "-O0"
-                    
+
                     # Compile directly to executable using fcommon flag
-                    cmd = f'g++ -fpermissive -fcommon {flags} -I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH} -o {executable_path} {cpp_file}'
+                    cmd = f"g++ -fpermissive -fcommon {flags} -I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH} -o {executable_path} {cpp_file}"
                     stdout, stderr = self._run_command(cmd)
-                    
+
                     # Check for errors but exclude warnings about bool redefinition
                     if stderr and "error:" in stderr:
                         print(f"Compilation failed: {stderr}")
                         raise RuntimeError(f"Command failed with errors: {stderr}")
-                    
+
                     # Ensure the file is executable
                     os.chmod(executable_path, 0o755)
-        
+
         return Path(executable_path)
-    
+
     @contextlib.contextmanager
     def _get_tmp_path(self, content=None, suffix=None, delete=True):
         """Create a temporary file with optional content."""
         fd, path_str = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
-        
+
         try:
             if content is not None:
-                with open(path_str, 'w') as f:
+                with open(path_str, "w") as f:
                     f.write(content)
-            
-            yield Path(path_str) # Yield a Path object
+
+            yield Path(path_str)  # Yield a Path object
         finally:
             if delete and os.path.exists(path_str):
                 try:
@@ -150,20 +171,17 @@ class CompileAndLinkAssembler:
                 except OSError:
                     # Log or handle error if necessary, for now, pass
                     pass
-    
+
     def _run_command(self, cmd, timeout=30):
         """Run a shell command and return stdout and stderr."""
         process = subprocess.Popen(
-            cmd, 
-            shell=True, 
-            stdout=subprocess.PIPE, 
-            stderr=subprocess.PIPE
+            cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
-        
+
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-            stdout = stdout.decode('utf-8')
-            stderr = stderr.decode('utf-8')
+            stdout = stdout.decode("utf-8")
+            stderr = stderr.decode("utf-8")
             return stdout, stderr
         except subprocess.TimeoutExpired:
             process.kill()
@@ -172,17 +190,17 @@ class CompileAndLinkAssembler:
 
 def diff_io(observed_output, expected_output) -> bool:
     """Compare two outputs for equality.
-    
+
     Args:
         observed_output: The output to check
         expected_output: The expected output
-        
+
     Returns:
         True if outputs match, False otherwise
     """
     if type(observed_output) is not type(expected_output):
         return False
-    
+
     if isinstance(observed_output, list):
         if len(observed_output) != len(expected_output):
             return False
@@ -205,7 +223,7 @@ def diff_io(observed_output, expected_output) -> bool:
         ok = observed_output == expected_output
         if not ok:
             return False
-    
+
     return True
 
 
@@ -222,7 +240,7 @@ def _fix_nested_dict(inp):  # hack
         try:
             return literal_eval(inp)
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-            return inp # Return the original input if it cannot be evaluated
+            return inp  # Return the original input if it cannot be evaluated
     return inp
 
 
@@ -242,20 +260,24 @@ def exebench_dict_to_dict(exebench_dict):
                 # For now, if it's not a dict after attempts, and doesn't fit the var/value structure, raise an error or return as is.
                 if not isinstance(exebench_dict, dict):
                     # print(f"Warning: exebench_dict could not be parsed to a dict and is not a dict: {type(exebench_dict)}")
-                    return exebench_dict # Or raise an error
+                    return exebench_dict  # Or raise an error
 
     # Proceed if exebench_dict is a dictionary and has 'var' and 'value' keys
-    if isinstance(exebench_dict, dict) and 'var' in exebench_dict and 'value' in exebench_dict:
-        keys = exebench_dict['var']
-        values = exebench_dict['value']
+    if (
+        isinstance(exebench_dict, dict)
+        and "var" in exebench_dict
+        and "value" in exebench_dict
+    ):
+        keys = exebench_dict["var"]
+        values = exebench_dict["value"]
         # Ensure keys and values are lists, as expected by zip
         if not (isinstance(keys, list) and isinstance(values, list)):
             # print(f"Warning: 'var' or 'value' in exebench_dict is not a list.")
             # Fallback or error handling if the structure is not as expected
-            return exebench_dict 
-        
+            return exebench_dict
+
         # Apply _fix_nested_dict to each value before zipping
-        fixed_values = [_fix_nested_dict(v) for v in values] 
+        fixed_values = [_fix_nested_dict(v) for v in values]
         return {k: v for k, v in zip(keys, fixed_values)}
     else:
         # If exebench_dict is already a simple dict (not the var/value structure),
@@ -266,79 +288,86 @@ def exebench_dict_to_dict(exebench_dict):
 
 class ExebenchEvaluator:
     """Evaluator for ExeBench data that handles both synthetic and real data."""
-    
+
     def __init__(self, exebench_row):
         """Initialize the evaluator with an ExeBench row.
-        
+
         Args:
             exebench_row: A row from the ExeBench dataset
         """
         self.row = exebench_row
-        self.func_def = exebench_row.get('func_def')
-        self.func_head_types = exebench_row.get('func_head_types')
-        self.func_name = exebench_row.get('fname')
-                
+        self.func_def = exebench_row.get("func_def")
+        self.func_head_types = exebench_row.get("func_head_types")
+        self.func_name = exebench_row.get("fname")
+
         # Store data for both types
         self.synthetic = {
-            'deps': exebench_row.get('synth_deps'),
-            'io_pairs': exebench_row.get('synth_io_pairs'),
-            'exe_wrapper': exebench_row.get('synth_exe_wrapper'),
-            'available': False,
+            "deps": exebench_row.get("synth_deps"),
+            "io_pairs": exebench_row.get("synth_io_pairs"),
+            "exe_wrapper": exebench_row.get("synth_exe_wrapper"),
+            "available": False,
         }
-        
+
         self.real = {
-            'deps': exebench_row.get('real_deps'),
-            'io_pairs': exebench_row.get('real_io_pairs'),
-            'exe_wrapper': exebench_row.get('real_exe_wrapper'),
-            'available': False,
+            "deps": exebench_row.get("real_deps"),
+            "io_pairs": exebench_row.get("real_io_pairs"),
+            "exe_wrapper": exebench_row.get("real_exe_wrapper"),
+            "available": False,
         }
-        
+
         # Check availability
-        self.synthetic['available'] = all([
-            self.synthetic['deps'], 
-            self.synthetic['io_pairs'], 
-            self.synthetic['exe_wrapper']
-        ])
-        
-        self.real['available'] = all([
-            self.real['deps'], 
-            self.real['io_pairs'], 
-            self.real['exe_wrapper']
-        ])
-        
+        self.synthetic["available"] = all(
+            [
+                self.synthetic["deps"],
+                self.synthetic["io_pairs"],
+                self.synthetic["exe_wrapper"],
+            ]
+        )
+
+        self.real["available"] = all(
+            [self.real["deps"], self.real["io_pairs"], self.real["exe_wrapper"]]
+        )
+
         # Initialize compiler
         self.compiler = CompileAndLinkAssembler()
-        
+
         # Cache for compiled executables
         self._reference_exe_cache = ReferenceCache()
         self._decompiled_exe_cache = DecompiledCache()
         # Cache for test case outputs
         self._reference_tc_cache = ReferenceCache()
         self._decompiled_tc_cache = DecompiledCache()
-    
+
     def get_available_data_types(self) -> List[str]:
         """Get the available data types for this row.
-        
+
         Returns:
             List of available data types ('synthetic', 'real')
         """
         available = []
-        if self.synthetic['available']:
-            available.append('synthetic')
-        if self.real['available']:
-            available.append('real')
+        if self.synthetic["available"]:
+            available.append("synthetic")
+        if self.real["available"]:
+            available.append("real")
         return available
-    
-    def _compile(self, data_type='both', compiler_flags=None, dummy_func_idx=0, is_reference=True, func_def=None) -> Dict[str, Path]:
+
+    def _compile(
+        self,
+        data_type="both",
+        compiler_flags=None,
+        dummy_func_idx=0,
+        is_reference=True,
+        func_def=None,
+    ) -> Dict[str, Path]:
         """Compile implementation (either reference or decompiled).
-        
+
         Args:
             data_type: 'synthetic', 'real', or 'both'
             compiler_flags: Optional compiler flags
             dummy_func_idx: Index of dummy function to use (default: 0)
             is_reference: Whether this is a reference compilation
             func_def: Function definition (None for reference, required for decompiled)
-            
+
         Returns:
             Dictionary mapping data type to executable path
         """
@@ -352,95 +381,138 @@ class ExebenchEvaluator:
             if func_def is None:
                 raise ValueError("func_def must be provided for decompiled compilation")
             cache = self._decompiled_exe_cache
-        
+
         results = {}
-        
-        if data_type in ['synthetic', 'both'] and self.synthetic['available']:
+
+        if data_type in ["synthetic", "both"] and self.synthetic["available"]:
             # Check if already in cache
-            executable_path = cache.get(is_synthetic=True, flags=compiler_flags, idx=dummy_func_idx, 
-                                       func_def=func_def if not is_reference else None)
-            
+            executable_path = cache.get(
+                is_synthetic=True,
+                flags=compiler_flags,
+                idx=dummy_func_idx,
+                func_def=func_def if not is_reference else None,
+            )
+
             if not executable_path:
                 executable_path = self._compile_implementation(
-                    self.synthetic['deps'],
-                    self.synthetic['io_pairs']['dummy_funcs'][dummy_func_idx],
+                    self.synthetic["deps"],
+                    self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx],
                     self.func_head_types,
                     func_def,
-                    self.synthetic['exe_wrapper'],
-                    compiler_flags
+                    self.synthetic["exe_wrapper"],
+                    compiler_flags,
                 )
                 # Add to cache
                 if is_reference:
-                    cache.set(is_synthetic=True, flags=compiler_flags, idx=dummy_func_idx, value=executable_path)
+                    cache.set(
+                        is_synthetic=True,
+                        flags=compiler_flags,
+                        idx=dummy_func_idx,
+                        value=executable_path,
+                    )
                 else:
-                    cache.set(is_synthetic=True, flags=compiler_flags, idx=dummy_func_idx, value=executable_path, func_def=func_def)
-                
-            results['synthetic'] = executable_path
-        
-        if data_type in ['real', 'both'] and self.real['available']:
+                    cache.set(
+                        is_synthetic=True,
+                        flags=compiler_flags,
+                        idx=dummy_func_idx,
+                        value=executable_path,
+                        func_def=func_def,
+                    )
+
+            results["synthetic"] = executable_path
+
+        if data_type in ["real", "both"] and self.real["available"]:
             # Check if already in cache
-            executable_path = cache.get(is_synthetic=False, flags=compiler_flags, idx=dummy_func_idx,
-                                       func_def=func_def if not is_reference else None)
-            
+            executable_path = cache.get(
+                is_synthetic=False,
+                flags=compiler_flags,
+                idx=dummy_func_idx,
+                func_def=func_def if not is_reference else None,
+            )
+
             if not executable_path:
                 executable_path = self._compile_implementation(
-                    self.real['deps'],
-                    self.real['io_pairs']['dummy_funcs'][dummy_func_idx],
+                    self.real["deps"],
+                    self.real["io_pairs"]["dummy_funcs"][dummy_func_idx],
                     self.func_head_types,
                     func_def,
-                    self.real['exe_wrapper'],
-                    compiler_flags
+                    self.real["exe_wrapper"],
+                    compiler_flags,
                 )
                 # Add to cache
                 if is_reference:
-                    cache.set(is_synthetic=False, flags=compiler_flags, idx=dummy_func_idx, value=executable_path)
+                    cache.set(
+                        is_synthetic=False,
+                        flags=compiler_flags,
+                        idx=dummy_func_idx,
+                        value=executable_path,
+                    )
                 else:
-                    cache.set(is_synthetic=False, flags=compiler_flags, idx=dummy_func_idx, value=executable_path, func_def=func_def)
-                
-            results['real'] = executable_path
-        
+                    cache.set(
+                        is_synthetic=False,
+                        flags=compiler_flags,
+                        idx=dummy_func_idx,
+                        value=executable_path,
+                        func_def=func_def,
+                    )
+
+            results["real"] = executable_path
+
         return results
-    
-    def compile_reference(self, data_type='both', compiler_flags=None, dummy_func_idx=0) -> Dict[str, Path]:
+
+    def compile_reference(
+        self, data_type="both", compiler_flags=None, dummy_func_idx=0
+    ) -> Dict[str, Path]:
         """Compile reference implementation.
-        
+
         Args:
             data_type: 'synthetic', 'real', or 'both'
             compiler_flags: Optional compiler flags
             dummy_func_idx: Index of dummy function to use (default: 0)
-            
+
         Returns:
             Dictionary mapping data type to executable path
         """
-        return self._compile(data_type=data_type, compiler_flags=compiler_flags, 
-                            dummy_func_idx=dummy_func_idx, is_reference=True)
-    
-    def compile_decompiled(self, decompiled_func, data_type='both', compiler_flags=None, dummy_func_idx=0) -> Dict[str, Path]:
+        return self._compile(
+            data_type=data_type,
+            compiler_flags=compiler_flags,
+            dummy_func_idx=dummy_func_idx,
+            is_reference=True,
+        )
+
+    def compile_decompiled(
+        self, decompiled_func, data_type="both", compiler_flags=None, dummy_func_idx=0
+    ) -> Dict[str, Path]:
         """Compile decompiled implementation.
-        
+
         Args:
             decompiled_func: Decompiled function definition
             data_type: 'synthetic', 'real', or 'both'
             compiler_flags: Optional compiler flags
             dummy_func_idx: Index of dummy function to use (default: 0)
-            
+
         Returns:
             Dictionary mapping data type to executable path
         """
-        return self._compile(data_type=data_type, compiler_flags=compiler_flags, 
-                            dummy_func_idx=dummy_func_idx, is_reference=False, func_def=decompiled_func)
-    
+        return self._compile(
+            data_type=data_type,
+            compiler_flags=compiler_flags,
+            dummy_func_idx=dummy_func_idx,
+            is_reference=False,
+            func_def=decompiled_func,
+        )
+
     def _decompile(self, binary_path) -> Dict[str, Dict[str, Any]]:
         """Decompile an executable and extract functions.
-        
+
         This method uses ghidrecomp to decompile a binary executable into C code.
         It performs two separate decompilation runs:
         1. One with --cppexport flag to generate a header file
         2. One standard run to get individual function decompilations
-        
+
         Args:
             binary_path: Path to the binary executable to decompile
-            
+
         Returns:
             Dictionary containing:
                 - 'header': The C header file content
@@ -449,96 +521,106 @@ class ExebenchEvaluator:
         # Create temporary directories for decompilation outputs
         with tempfile.TemporaryDirectory() as decomp_dir, tempfile.TemporaryDirectory() as header_dir:
             # First run: Use --cppexport flag to generate header file
-            subprocess.run(f"ghidrecomp {binary_path} -o {header_dir} --cppexport", shell=True, check=True)
-            
+            subprocess.run(
+                f"ghidrecomp {binary_path} -o {header_dir} --cppexport",
+                shell=True,
+                check=True,
+            )
+
             # Second run: Standard decompilation for individual functions
-            subprocess.run(f"ghidrecomp {binary_path} -o {decomp_dir}", shell=True, check=True)
+            subprocess.run(
+                f"ghidrecomp {binary_path} -o {decomp_dir}", shell=True, check=True
+            )
 
             result = {}  # Main result dictionary
             functions = {}  # Separate dictionary for functions
-            
+
             # Find the header file - scan through the entire directory structure
             header_content = None
             for root, _, files in os.walk(header_dir):
                 for file in files:
-                    if file.endswith('.h'):
+                    if file.endswith(".h"):
                         header_path = os.path.join(root, file)
-                        with open(header_path, 'r') as f:
+                        with open(header_path, "r") as f:
                             header_content = f.read()
                         # Break once we find the first header file
                         break
                 if header_content:
                     # Stop searching once we've found a header file
                     break
-            
+
             # Fail if no header file was found
             if not header_content:
-                raise RuntimeError(f"No header file found for binary {binary_path}. Decompilation requires a header file.")
-            
+                raise RuntimeError(
+                    f"No header file found for binary {binary_path}. Decompilation requires a header file."
+                )
+
             # Store the header content
-            result['header'] = header_content
-            
+            result["header"] = header_content
+
             # Process decompiled functions from second run
             # Find all binary directories in the decompile output
-            bin_dirs = glob.glob(os.path.join(decomp_dir, 'bins', '*'))
-            
+            bin_dirs = glob.glob(os.path.join(decomp_dir, "bins", "*"))
+
             if not bin_dirs:
                 raise RuntimeError(f"No binary directories found in {decomp_dir}")
-                
+
             if len(bin_dirs) > 1:
                 # Log a warning but continue with the first one
                 print(f"Warning: Multiple binary directories found in {decomp_dir}")
-                
+
             bin_dir = bin_dirs[0]
-                    
+
             # Get the binary name from the directory
             binary_name = os.path.basename(bin_dir)
-            
+
             # Get all .c files in the decomps directory
-            decomps_path = os.path.join(bin_dir, 'decomps')
+            decomps_path = os.path.join(bin_dir, "decomps")
             if not os.path.exists(decomps_path):
                 raise RuntimeError(f"Decomps directory not found: {decomps_path}")
-                
-            decomp_files = glob.glob(os.path.join(decomps_path, '*.c'))
-            
+
+            decomp_files = glob.glob(os.path.join(decomps_path, "*.c"))
+
             # Process each decompiled file
             for file_path in decomp_files:
                 file_name = os.path.basename(file_path)
                 # Extract function name and address from the filename
-                match = re.match(r'([^-]+)-([0-9a-f]+)\.c', file_name)
-                
+                match = re.match(r"([^-]+)-([0-9a-f]+)\.c", file_name)
+
                 if match:
                     func_name = match.group(1)
                     address = match.group(2)
-                    
+
                     # Read the file content
-                    with open(file_path, 'r') as f:
+                    with open(file_path, "r") as f:
                         content = f.read()
-                    
+
                     # Store in the functions dictionary (without duplicating the header)
                     functions[func_name] = {
-                        'address': address,
-                        'code': content,
-                        'file_path': file_path
+                        "address": address,
+                        "code": content,
+                        "file_path": file_path,
                     }
-            
+
             # Add the functions dictionary to the result
-            result['functions'] = functions
-            
+            result["functions"] = functions
+
             # Return the result (directories will be automatically cleaned up when exiting the with block)
             return result
-        
-    def decompile_executable(self, data_type=None, test_case_idx=0, compiler_flags=None) -> Dict[str, Dict[str, Any]]:
+
+    def decompile_executable(
+        self, data_type=None, test_case_idx=0, compiler_flags=None
+    ) -> Dict[str, Dict[str, Any]]:
         """Decompile an executable and extract functions.
-        
+
         This method decompiles the executable and extracts all functions along with
         the header file needed for compilation.
-        
+
         Args:
             data_type: 'synthetic', 'real', or None (uses first available if None)
             test_case_idx: Index of test case to use (default: 0)
             compiler_flags: Optional compiler flags to use during compilation
-            
+
         Returns:
             Dictionary with the following structure:
                 - 'header': Header file information
@@ -550,35 +632,41 @@ class ExebenchEvaluator:
             data_type=data_type,
             test_case_idx=test_case_idx,
             is_reference=True,
-            compiler_flags=compiler_flags
+            compiler_flags=compiler_flags,
         )
-        
+
         # Run decompilation
         result = self._decompile(executable)
-        
+
         # Try to find the matching function if available
         matching_function = self.find_decompiled_function(result)
-        
+
         # Add the matching function to the result if found
         if matching_function:
-            result['matching_function'] = matching_function
-        
+            result["matching_function"] = matching_function
+
         return result
-    
-    def find_decompiled_function(self, decompiled_funcs=None, data_type=None, test_case_idx=0, compiler_flags=None) -> Dict[str, Any]:
+
+    def find_decompiled_function(
+        self,
+        decompiled_funcs=None,
+        data_type=None,
+        test_case_idx=0,
+        compiler_flags=None,
+    ) -> Dict[str, Any]:
         """Find the decompiled function that matches the current function name.
-        
+
         This method searches through a dictionary of decompiled functions to find the one
         that matches the function name (self.func_name). If no decompiled functions dictionary
         is provided, it will automatically decompile the reference executable and search in
         the resulting functions.
-        
+
         Args:
             decompiled_funcs: Dictionary of decompiled functions (if None, will call decompile_executable)
             data_type: 'synthetic', 'real', or None (uses first available if None)
             test_case_idx: Index of test case to use (default: 0)
             compiler_flags: Optional compiler flags to use during compilation
-            
+
         Returns:
             Dictionary with the decompiled function information containing:
                 - 'name': The function name
@@ -626,33 +714,30 @@ class ExebenchEvaluator:
             func_def: Function definition
             wrapper: C++ wrapper code
             compiler_flags: Optional compiler flags
-            
+
         Returns:
             Path to the compiled executable
         """
         return self.compiler(
-            deps, 
-            dummy_func, 
-            func_signature, 
-            func_def, 
-            wrapper, 
-            compiler_flags
+            deps, dummy_func, func_signature, func_def, wrapper, compiler_flags
         )
-    
-    def _compile_and_run_single_test_case(self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None) -> Dict[str, Any]:
+
+    def _compile_and_run_single_test_case(
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None
+    ) -> Dict[str, Any]:
         """Compile with the right dummy function and run a single test case.
-        
+
         Args:
             is_reference: Whether this is a reference compilation
             data_type: 'synthetic', 'real', or 'both'
             test_case_idx: Index of test case to run (also used as dummy_func_idx)
             func_def: Function definition (None for reference, required for decompiled)
             compiler_flags: Optional compiler flags
-            
+
         Returns:
             Dictionary mapping data type to output for this test case
         """
-        
+
         # import pdb; pdb.set_trace()
         # Select the appropriate cache for test case outputs
         if is_reference:
@@ -662,28 +747,28 @@ class ExebenchEvaluator:
             if func_def is None:
                 raise ValueError("func_def must be provided for decompiled compilation")
             tc_cache = self._decompiled_tc_cache
-        
+
         results = {}
-        
+
         # Process each data type
-        for dt in (data_type if data_type != 'both' else ['synthetic', 'real']):
+        for dt in data_type if data_type != "both" else ["synthetic", "real"]:
             if dt not in self.get_available_data_types():
                 continue
-            
-            is_synthetic = (dt == 'synthetic')
-            
+
+            is_synthetic = dt == "synthetic"
+
             # Check if output is already in cache
             cached_output = tc_cache.get(
-                is_synthetic=is_synthetic, 
-                flags=compiler_flags, 
+                is_synthetic=is_synthetic,
+                flags=compiler_flags,
                 idx=test_case_idx,
-                func_def=func_def if not is_reference else None
+                func_def=func_def if not is_reference else None,
             )
-            
+
             if cached_output:
                 results[dt] = cached_output
                 continue
-            
+
             # Compile the executable using the existing _compile method
             # We're compiling just one data type at a time
             executables = self._compile(
@@ -691,65 +776,78 @@ class ExebenchEvaluator:
                 compiler_flags=compiler_flags,
                 dummy_func_idx=test_case_idx,  # Use test_case_idx as dummy_func_idx
                 is_reference=is_reference,
-                func_def=func_def
+                func_def=func_def,
             )
-            
+
             if dt not in executables:
                 continue
-            
+
             # Get the data for this type
             data_dict = self.synthetic if is_synthetic else self.real
-            
+
             # Run the test case
-            test_case = data_dict['io_pairs']['input'][test_case_idx]
+            test_case = data_dict["io_pairs"]["input"][test_case_idx]
             output = self._run_test_case(executables[dt], test_case)
-            
+
             # Add to output cache
             if is_reference:
-                tc_cache.set(is_synthetic=is_synthetic, flags=compiler_flags, idx=test_case_idx, value=output)
+                tc_cache.set(
+                    is_synthetic=is_synthetic,
+                    flags=compiler_flags,
+                    idx=test_case_idx,
+                    value=output,
+                )
             else:
-                tc_cache.set(is_synthetic=is_synthetic, flags=compiler_flags, idx=test_case_idx, value=output, func_def=func_def)
-            
+                tc_cache.set(
+                    is_synthetic=is_synthetic,
+                    flags=compiler_flags,
+                    idx=test_case_idx,
+                    value=output,
+                    func_def=func_def,
+                )
+
             results[dt] = output
-        
+
         return results
 
-    def _get_outputs(self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None) -> Dict[str, List[Any]]:
+    def _get_outputs(
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None
+    ) -> Dict[str, List[Any]]:
         """Get outputs for test cases.
-        
+
         Args:
             is_reference: Whether this is a reference compilation
             data_type: 'synthetic', 'real', or 'both'
             test_case_idx: Index, list of indices, or None (for all) of test cases to run
             func_def: Function definition (None for reference, required for decompiled)
             compiler_flags: Optional compiler flags
-            
+
         Returns:
             Dictionary mapping data type to list of outputs
         """
         results = {}
-        
+
         # import pdb; pdb.set_trace()
-        
+
         # Determine which test cases to run for each data type
-        data_types = [data_type] if data_type != 'both' else ['synthetic', 'real']
-        
+        data_types = [data_type] if data_type != "both" else ["synthetic", "real"]
+
         for dt in data_types:
             if dt not in self.get_available_data_types():
                 continue
-            
+
             # Determine test case indices
             if test_case_idx is None:
                 # Run all test cases
-                data_dict = self.synthetic if dt == 'synthetic' else self.real
-                indices = range(len(data_dict['io_pairs']['input']))
+                data_dict = self.synthetic if dt == "synthetic" else self.real
+                indices = range(len(data_dict["io_pairs"]["input"]))
             elif isinstance(test_case_idx, (list, tuple)):
                 # Run specific test cases
                 indices = test_case_idx
             else:
                 # Run a single test case
                 indices = [test_case_idx]
-            
+
             # Run each test case
             dt_results = []
             for idx in indices:
@@ -758,24 +856,26 @@ class ExebenchEvaluator:
                     data_type=[dt],
                     test_case_idx=idx,
                     func_def=func_def,
-                    compiler_flags=compiler_flags
+                    compiler_flags=compiler_flags,
                 )
                 if dt in output:
                     dt_results.append(output[dt])
-            
+
             if dt_results:
                 results[dt] = dt_results
-        
+
         return results
 
-    def get_reference_outputs(self, data_type='both', test_case_idx=None, compiler_flags=None) -> Dict[str, Any]:
+    def get_reference_outputs(
+        self, data_type="both", test_case_idx=None, compiler_flags=None
+    ) -> Dict[str, Any]:
         """Get outputs from reference implementation.
-        
+
         Args:
             data_type: 'synthetic', 'real', or 'both'
             test_case_idx: Optional index of test case to run (None for all)
             compiler_flags: Optional compiler flags
-            
+
         Returns:
             Dictionary mapping data type to outputs
         """
@@ -783,18 +883,20 @@ class ExebenchEvaluator:
             is_reference=True,
             data_type=data_type,
             test_case_idx=test_case_idx,
-            compiler_flags=compiler_flags
+            compiler_flags=compiler_flags,
         )
 
-    def get_decompiled_outputs(self, decompiled_func, data_type='both', test_case_idx=None, compiler_flags=None) -> Dict[str, Any]:
+    def get_decompiled_outputs(
+        self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None
+    ) -> Dict[str, Any]:
         """Get outputs from decompiled implementation.
-        
+
         Args:
             decompiled_func: Decompiled function definition
             data_type: 'synthetic', 'real', or 'both'
             test_case_idx: Optional index of test case to run (None for all)
             compiler_flags: Optional compiler flags
-            
+
         Returns:
             Dictionary mapping data type to outputs
         """
@@ -803,41 +905,47 @@ class ExebenchEvaluator:
             data_type=data_type,
             test_case_idx=test_case_idx,
             func_def=decompiled_func,
-            compiler_flags=compiler_flags
+            compiler_flags=compiler_flags,
         )
-    
+
     def _run_test_case(self, executable, test_case) -> Any:
         """Run a single test case.
-        
+
         Args:
             executable: Path to the executable
             test_case: Test case to run
-            
+
         Returns:
             Output from the test case
         """
         # Convert test case to dictionary if needed
-        
+
         # import pdb; pdb.set_trace()
         input_dict = exebench_dict_to_dict(test_case)
-        
+
         # Create temporary input file
-        with tempfile.NamedTemporaryFile(mode='w+', suffix='.json', delete=False) as f:
+        with tempfile.NamedTemporaryFile(mode="w+", suffix=".json", delete=False) as f:
             input_path = f.name
             json.dump(input_dict, f)
-        
+
         # Create output file path
-        output_path = input_path.replace('.json', '-out.json')
-        
+        output_path = input_path.replace(".json", "-out.json")
+
         try:
             # Run the executable
-            cmd = f'{executable} {input_path} {output_path}'
-            subprocess.run(cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            
+            cmd = f"{executable} {input_path} {output_path}"
+            subprocess.run(
+                cmd,
+                shell=True,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
             # Read the output
-            with open(output_path, 'r') as f:
+            with open(output_path, "r") as f:
                 output = json.load(f)
-            
+
             return output
         finally:
             # Clean up temporary files
@@ -845,250 +953,293 @@ class ExebenchEvaluator:
                 os.remove(input_path)
             if os.path.exists(output_path):
                 os.remove(output_path)
-    
-    def compare_outputs(self, reference_outputs, decompiled_outputs) -> Tuple[bool, float, Dict]:
+
+    def compare_outputs(
+        self, reference_outputs, decompiled_outputs
+    ) -> Tuple[bool, float, Dict]:
         """Compare outputs between reference and decompiled implementations.
-        
+
         Args:
             reference_outputs: Outputs from reference implementation
             decompiled_outputs: Outputs from decompiled implementation
-            
+
         Returns:
             Tuple of (success, percentage, comparison_data)
         """
         if len(reference_outputs) != len(decompiled_outputs):
-            return False, 0.0, {
-                'error': 'Mismatched number of outputs',
-                'reference_count': len(reference_outputs),
-                'decompiled_count': len(decompiled_outputs)
-            }
-        
+            return (
+                False,
+                0.0,
+                {
+                    "error": "Mismatched number of outputs",
+                    "reference_count": len(reference_outputs),
+                    "decompiled_count": len(decompiled_outputs),
+                },
+            )
+
         # Compare each output
         correct = 0
         comparison_data = []
-        
+
         for i, (ref, dec) in enumerate(zip(reference_outputs, decompiled_outputs)):
             is_equal = diff_io(ref, dec)
-            comparison_data.append({
-                'test_case_idx': i,
-                'match': is_equal,
-                'reference': ref,
-                'decompiled': dec
-            })
-            
+            comparison_data.append(
+                {
+                    "test_case_idx": i,
+                    "match": is_equal,
+                    "reference": ref,
+                    "decompiled": dec,
+                }
+            )
+
             if is_equal:
                 correct += 1
-        
+
         # Calculate percentage
         percentage = correct / len(reference_outputs) * 100.0
-        
+
         # Overall success
         success = correct == len(reference_outputs)
-        
-        return success, percentage, {
-            'comparisons': comparison_data,
-            'correct': correct,
-            'total': len(reference_outputs)
-        }
-    
-    def evaluate_functional_correctness(self, decompiled_func, data_type='both', compiler_flags=None) -> Dict[str, Any]:
+
+        return (
+            success,
+            percentage,
+            {
+                "comparisons": comparison_data,
+                "correct": correct,
+                "total": len(reference_outputs),
+            },
+        )
+
+    def evaluate_functional_correctness(
+        self, decompiled_func, data_type="both", compiler_flags=None
+    ) -> Dict[str, Any]:
         """Evaluate functional correctness of decompiled function against reference implementation.
-        
+
         This method provides a comprehensive assessment of the decompiled function's correctness
         by running it against all available test cases and comparing outputs with the reference
         implementation. It also calculates success rates and provides detailed comparison data.
-        
+
         Args:
             decompiled_func: Decompiled function definition (C code)
             data_type: 'synthetic', 'real', or 'both' to evaluate different types of test cases
             compiler_flags: Optional compiler flags to use during compilation
-            
+
         Returns:
             Dictionary with evaluation results where each key is a data type and values contain:
                 - 'success': Boolean indicating if all test cases passed
                 - 'percentage': Percentage of test cases that passed
                 - 'comparison_data': Detailed comparison with test case results
-                
+
             If both synthetic and real test cases are evaluated, a 'combined' key is included
             with the overall success rate and percentage.
         """
         results = {}
-        
+
         # Use evaluate_all_test_cases to run all tests
-        test_results = self.evaluate_all_test_cases(decompiled_func, data_type, compiler_flags)
-        
+        test_results = self.evaluate_all_test_cases(
+            decompiled_func, data_type, compiler_flags
+        )
+
         # Process results for each data type
         for data_type_key, type_results in test_results.items():
             # Calculate success metrics
             total_tests = len(type_results)
             correct_tests = sum(1 for _, is_equal in type_results if is_equal)
-            
+
             # Calculate percentage
-            percentage = (correct_tests / total_tests * 100.0) if total_tests > 0 else 0.0
-            
+            percentage = (
+                (correct_tests / total_tests * 100.0) if total_tests > 0 else 0.0
+            )
+
             # Overall success
             success = correct_tests == total_tests
-            
+
             # Create detailed comparison data
             comparison_data = {
-                'comparisons': [
-                    {
-                        'test_case_idx': idx,
-                        'match': is_equal
-                    }
+                "comparisons": [
+                    {"test_case_idx": idx, "match": is_equal}
                     for idx, is_equal in type_results
                 ],
-                'correct': correct_tests,
-                'total': total_tests
+                "correct": correct_tests,
+                "total": total_tests,
             }
-            
+
             results[data_type_key] = {
-                'success': success,
-                'percentage': percentage,
-                'comparison_data': comparison_data
+                "success": success,
+                "percentage": percentage,
+                "comparison_data": comparison_data,
             }
-        
+
         # Combined result if both are available
-        if 'synthetic' in results and 'real' in results:
-            synthetic_percentage = results['synthetic']['percentage']
-            real_percentage = results['real']['percentage']
-            
+        if "synthetic" in results and "real" in results:
+            synthetic_percentage = results["synthetic"]["percentage"]
+            real_percentage = results["real"]["percentage"]
+
             # Simple average for now, could be weighted
             combined_percentage = (synthetic_percentage + real_percentage) / 2.0
-            
-            results['combined'] = {
-                'success': results['synthetic']['success'] and results['real']['success'],
-                'percentage': combined_percentage
+
+            results["combined"] = {
+                "success": results["synthetic"]["success"]
+                and results["real"]["success"],
+                "percentage": combined_percentage,
             }
-        
+
         return results
-    
-    def evaluate_specific_test_cases(self, decompiled_func, test_case_indices, data_type='both', compiler_flags=None) -> Dict[str, List[Tuple[int, bool]]]:
+
+    def evaluate_specific_test_cases(
+        self, decompiled_func, test_case_indices, data_type="both", compiler_flags=None
+    ) -> Dict[str, List[Tuple[int, bool]]]:
         """Run specific test cases and return results for each.
-        
+
         Args:
             decompiled_func: Decompiled function definition
             test_case_indices: List of test case indices to run
             data_type: 'synthetic', 'real', or 'both'
             compiler_flags: Optional compiler flags
-            
+
         Returns:
             Dictionary mapping data type to list of (index, result) tuples
         """
         results = {}
-        
-        for data_type_key in (data_type if data_type != 'both' else ['synthetic', 'real']):
+
+        for data_type_key in (
+            data_type if data_type != "both" else ["synthetic", "real"]
+        ):
             if data_type_key not in self.get_available_data_types():
                 continue
-            
+
             test_results = []
-            
+
             for idx in test_case_indices:
                 # Get reference output for this test case
                 ref_outputs = self.get_reference_outputs(
-                    data_type=data_type_key, 
+                    data_type=data_type_key,
                     test_case_idx=idx,
-                    compiler_flags=compiler_flags
+                    compiler_flags=compiler_flags,
                 )
-                
+
                 # Get decompiled output for this test case
                 dec_outputs = self.get_decompiled_outputs(
                     decompiled_func,
                     data_type=data_type_key,
                     test_case_idx=idx,
-                    compiler_flags=compiler_flags
+                    compiler_flags=compiler_flags,
                 )
-                
+
                 # Compare outputs
                 is_equal = diff_io(
-                    ref_outputs[data_type_key][0],  # First (only) output for this test case
-                    dec_outputs[data_type_key][0]   # First (only) output for this test case
+                    ref_outputs[data_type_key][
+                        0
+                    ],  # First (only) output for this test case
+                    dec_outputs[data_type_key][
+                        0
+                    ],  # First (only) output for this test case
                 )
-                
+
                 test_results.append((idx, is_equal))
-            
+
             results[data_type_key] = test_results
-        
+
         return results
-    
-    def evaluate_all_test_cases(self, decompiled_func, data_type='both', compiler_flags=None) -> Dict[str, List[Tuple[int, bool]]]:
+
+    def evaluate_all_test_cases(
+        self, decompiled_func, data_type="both", compiler_flags=None
+    ) -> Dict[str, List[Tuple[int, bool]]]:
         """Run all test cases and return results for each.
-        
+
         Args:
             decompiled_func: Decompiled function definition
             data_type: 'synthetic', 'real', or 'both'
             compiler_flags: Optional compiler flags
-            
+
         Returns:
             Dictionary mapping data type to list of (index, result) tuples
         """
         results = {}
-        
-        for data_type_key in (data_type if data_type != 'both' else ['synthetic', 'real']):
+
+        for data_type_key in (
+            data_type if data_type != "both" else ["synthetic", "real"]
+        ):
             if data_type_key not in self.get_available_data_types():
                 continue
-            
+
             # Get all test cases for this data type
-            if data_type_key == 'synthetic':
-                test_cases = self.synthetic['io_pairs']['input']
+            if data_type_key == "synthetic":
+                test_cases = self.synthetic["io_pairs"]["input"]
             else:  # real
-                test_cases = self.real['io_pairs']['input']
-            
+                test_cases = self.real["io_pairs"]["input"]
+
             # Create a list of all test case indices
             test_case_indices = list(range(len(test_cases)))
-            
+
             # Use evaluate_specific_test_cases to run all test cases
             test_results = self.evaluate_specific_test_cases(
                 decompiled_func,
                 test_case_indices,
                 data_type=data_type_key,
-                compiler_flags=compiler_flags
+                compiler_flags=compiler_flags,
             )
-            
+
             results[data_type_key] = test_results[data_type_key]
-        
+
         return results
 
-    def _get_executable(self, data_type=None, test_case_idx=0, is_reference=True, func_def=None, compiler_flags=None):
+    def _get_executable(
+        self,
+        data_type=None,
+        test_case_idx=0,
+        is_reference=True,
+        func_def=None,
+        compiler_flags=None,
+    ):
         """Get executable path, compiling if necessary.
-        
+
         Args:
             data_type: 'synthetic', 'real', or None (uses first available)
             test_case_idx: Index of test case to use
             is_reference: Whether to use reference implementation
             func_def: Function definition (required if is_reference=False)
             compiler_flags: Optional compiler flags
-            
+
         Returns:
             Path to executable
         """
         # Determine data type if not specified
         if data_type is None:
             available_types = self.get_available_data_types()
-            if 'real' in available_types:
-                data_type = 'real'
-            elif 'synthetic' in available_types:
-                data_type = 'synthetic'
+            if "real" in available_types:
+                data_type = "real"
+            elif "synthetic" in available_types:
+                data_type = "synthetic"
             else:
                 raise ValueError("No data types available")
-        
+
         # Compile the executable (will use cache if available)
         executables = self._compile(
             data_type=data_type,
             compiler_flags=compiler_flags,
             dummy_func_idx=test_case_idx,
             is_reference=is_reference,
-            func_def=func_def
+            func_def=func_def,
         )
-        
+
         if data_type not in executables:
             raise ValueError(f"Failed to compile executable for data type {data_type}")
-            
+
         return executables[data_type]
-    
-    def get_disassembly(self, data_type=None, test_case_idx=0, is_reference=True, func_def=None, compiler_flags=None, executable=None) -> str:
+
+    def get_disassembly(
+        self,
+        data_type=None,
+        test_case_idx=0,
+        is_reference=True,
+        func_def=None,
+        compiler_flags=None,
+        executable=None,
+    ) -> str:
         """Get disassembly for the main function.
-        
+
         Args:
             data_type: 'synthetic', 'real', or None (uses first available)
             test_case_idx: Index of test case to use (default: 0)
@@ -1096,7 +1247,7 @@ class ExebenchEvaluator:
             func_def: Function definition (required if is_reference=False)
             compiler_flags: Optional compiler flags
             executable: Optional path to executable (overrides other parameters)
-            
+
         Returns:
             Disassembly string
         """
@@ -1106,33 +1257,45 @@ class ExebenchEvaluator:
                 test_case_idx=test_case_idx,
                 is_reference=is_reference,
                 func_def=func_def,
-                compiler_flags=compiler_flags
+                compiler_flags=compiler_flags,
             )
-        
+
         return self._get_disassembly_funcname(executable, self.func_name)
-    
+
     def _get_disassembly_funcname(self, executable, func_name) -> str:
         """Get disassembly for a specific function.
-        
+
         Args:
             executable: Path to executable
             func_name: Name of function to disassemble
-            
+
         Returns:
             Disassembly string
         """
         cmd = f"objdump --disassemble={func_name} {executable}"
-        process = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = subprocess.Popen(
+            cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
         stdout, stderr = process.communicate()
-        
+
         if process.returncode != 0:
-            raise RuntimeError(f"Failed to disassemble {func_name}: {stderr.decode('utf-8')}")
-        
-        return stdout.decode('utf-8')
-    
-    def get_full_disassembly(self, data_type=None, test_case_idx=0, is_reference=True, func_def=None, compiler_flags=None, executable=None) -> str:
+            raise RuntimeError(
+                f"Failed to disassemble {func_name}: {stderr.decode('utf-8')}"
+            )
+
+        return stdout.decode("utf-8")
+
+    def get_full_disassembly(
+        self,
+        data_type=None,
+        test_case_idx=0,
+        is_reference=True,
+        func_def=None,
+        compiler_flags=None,
+        executable=None,
+    ) -> str:
         """Get complete disassembly.
-        
+
         Args:
             data_type: 'synthetic', 'real', or None (uses first available)
             test_case_idx: Index of test case to use (default: 0)
@@ -1140,7 +1303,7 @@ class ExebenchEvaluator:
             func_def: Function definition (required if is_reference=False)
             compiler_flags: Optional compiler flags
             executable: Optional path to executable (overrides other parameters)
-            
+
         Returns:
             Disassembly string
         """
@@ -1148,42 +1311,54 @@ class ExebenchEvaluator:
             # Determine data type if not specified
             if data_type is None:
                 available_types = self.get_available_data_types()
-                if 'real' in available_types:
-                    data_type = 'real'
-                elif 'synthetic' in available_types:
-                    data_type = 'synthetic'
+                if "real" in available_types:
+                    data_type = "real"
+                elif "synthetic" in available_types:
+                    data_type = "synthetic"
                 else:
                     raise ValueError("No data types available")
-            
+
             # Compile the executable (will use cache if available)
             executables = self._compile(
                 data_type=data_type,
                 compiler_flags=compiler_flags,
                 dummy_func_idx=test_case_idx,
                 is_reference=is_reference,
-                func_def=func_def
+                func_def=func_def,
             )
-            
+
             if data_type not in executables:
-                raise ValueError(f"Failed to compile executable for data type {data_type}")
-            
+                raise ValueError(
+                    f"Failed to compile executable for data type {data_type}"
+                )
+
             executable = executables[data_type]
-        
+
         cmd = f"objdump -d {executable}"
-        process = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = subprocess.Popen(
+            cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
         stdout, stderr = process.communicate()
-        
+
         if process.returncode != 0:
-            raise RuntimeError(f"Failed to disassemble executable: {stderr.decode('utf-8')}")
-        
-        return stdout.decode('utf-8')
-    
+            raise RuntimeError(
+                f"Failed to disassemble executable: {stderr.decode('utf-8')}"
+            )
+
+        return stdout.decode("utf-8")
+
     def clear_cache(self):
         """Clear the cache of compiled executables."""
         # Clear the specialized caches
-        for cache_obj in [self._reference_exe_cache, self._decompiled_exe_cache, 
-                          self._reference_tc_cache, self._decompiled_tc_cache]:
-            for item_value in cache_obj.cache.values(): # Renamed path to item_value for clarity
+        for cache_obj in [
+            self._reference_exe_cache,
+            self._decompiled_exe_cache,
+            self._reference_tc_cache,
+            self._decompiled_tc_cache,
+        ]:
+            for (
+                item_value
+            ) in cache_obj.cache.values():  # Renamed path to item_value for clarity
                 # Only attempt to remove if it's a Path object and exists
                 if isinstance(item_value, Path) and item_value.exists():
                     os.remove(item_value)
