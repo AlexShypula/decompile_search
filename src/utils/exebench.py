@@ -594,25 +594,31 @@ class ExebenchEvaluator:
             decompiled_funcs = self.decompile_executable(
                 data_type=data_type,
                 test_case_idx=test_case_idx,
-                compiler_flags=compiler_flags
+                compiler_flags=compiler_flags,
             )
-        
+
         func_name = self.func_name
-        
+
         # Check if functions dictionary exists in the result
-        if 'functions' in decompiled_funcs and func_name in decompiled_funcs['functions']:
+        if (
+            "functions" in decompiled_funcs
+            and func_name in decompiled_funcs["functions"]
+        ):
             # Return function info with name included
             return {
-                'name': func_name,
-                **decompiled_funcs['functions'][func_name]
+                "name": func_name,
+                "header": decompiled_funcs["header"],
+                **decompiled_funcs["functions"][func_name],
             }
-        
+
         # If no match is found, return None
         return None
-    
-    def _compile_implementation(self, deps, dummy_func, func_signature, func_def, wrapper, compiler_flags) -> Path:
+
+    def _compile_implementation(
+        self, deps, dummy_func, func_signature, func_def, wrapper, compiler_flags
+    ) -> Path:
         """Compile an implementation.
-        
+
         Args:
             deps: C dependencies
             dummy_func: Dummy function implementations
