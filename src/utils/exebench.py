@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple, Union, Optional, Any
 from ast import literal_eval
 import glob
+import shutil
 
 # Constants for include paths (mirroring notebook setup)
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
@@ -338,6 +339,9 @@ class ExebenchEvaluator:
         self._reference_tc_cache = ReferenceCache()
         self._decompiled_tc_cache = DecompiledCache()
 
+        # List to track temporary directories that need cleanup
+        self._temp_dirs = []
+
     def get_available_data_types(self) -> List[str]:
         """Get the available data types for this row.
 
@@ -502,6 +506,118 @@ class ExebenchEvaluator:
             func_def=decompiled_func,
         )
 
+    def compile_for_decompilation(
+        self,
+        data_type=None,
+        compiler_flags=None,
+        optimize_level="-O2",
+    ) -> Path:
+        """Compile an executable specifically for decompilation with a blank main.
+
+        This method creates a simpler executable that contains only the target function
+        and a blank main function, without the test harness. This can improve the quality
+        of decompilation by reducing noise from irrelevant code.
+
+        Args:
+            data_type: 'synthetic', 'real', or None (uses first available)
+            compiler_flags: Optional compiler flags
+            optimize_level: Optimization level (default: -O2)
+
+        Returns:
+            Path to the compiled executable
+        """
+        # Determine data type if not specified
+        if data_type is None:
+            available_types = self.get_available_data_types()
+            if "real" in available_types:
+                data_type = "real"
+            elif "synthetic" in available_types:
+                data_type = "synthetic"
+            else:
+                raise ValueError("No data types available")
+
+        # Get function definition and other components
+        func_def = self.func_def
+        deps = self.synthetic["deps"] if data_type == "synthetic" else self.real["deps"]
+        dummy_funcs = (
+            self.synthetic["io_pairs"]["dummy_funcs"][0]
+            if data_type == "synthetic"
+            else self.real["io_pairs"]["dummy_funcs"][0]
+        )
+
+        # Merge compiler flags with optimization level
+        if compiler_flags:
+            if isinstance(compiler_flags, str):
+                merged_flags = f"{optimize_level} {compiler_flags}"
+            elif isinstance(compiler_flags, list):
+                merged_flags = [optimize_level] + compiler_flags
+            else:
+                merged_flags = optimize_level
+        else:
+            merged_flags = optimize_level
+
+        # Instead of creating a completely new file with just the function, we'll use the
+        # _compile_implementation method which properly handles all dependencies
+        # This ensures that all required functions and symbols are linked correctly
+        # Prepare a minimal wrapper that skips the test harness but provides necessary dependencies
+        minimal_wrapper = f"""
+// Include all the dependencies and declarations
+{deps}
+
+// Include dummy functions (needed for references like SCC_InitChannel)
+{dummy_funcs}
+
+// Main function implementation
+{func_def}
+
+// Simple main function without test harness
+int main() {{
+    // Blank main for decompilation purposes
+    return 0;
+}}
+        """
+
+        # Create a temporary directory for compilation
+        output_dir = tempfile.mkdtemp(prefix="decompile_")
+
+        try:
+            # Compile using standard compilation approach to handle all dependencies
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".c", delete=False
+            ) as temp_file:
+                temp_file_path = temp_file.name
+                temp_file.write(minimal_wrapper)
+
+            # Compile the file
+            exe_path = os.path.join(output_dir, "decompile_target")
+            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
+            cmd = f"gcc {merged_flags} -fpermissive -fcommon {include_paths} -o {exe_path} {temp_file_path}"
+
+            process = subprocess.run(
+                cmd,
+                shell=True,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            # Make the executable file readable by the user
+            os.chmod(exe_path, 0o755)
+
+            # Clean up the temporary file
+            os.remove(temp_file_path)
+
+        except Exception as e:
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise e
+
+        # Track this directory for later cleanup
+        self._temp_dirs.append(output_dir)
+
+        return Path(exe_path)
+
     def _decompile(self, binary_path) -> Dict[str, Dict[str, Any]]:
         """Decompile an executable and extract functions.
 
@@ -609,7 +725,7 @@ class ExebenchEvaluator:
             return result
 
     def decompile_executable(
-        self, data_type=None, test_case_idx=0, compiler_flags=None
+        self, data_type=None, test_case_idx=0, compiler_flags=None, optimize_level="-O2"
     ) -> Dict[str, Dict[str, Any]]:
         """Decompile an executable and extract functions.
 
@@ -620,6 +736,7 @@ class ExebenchEvaluator:
             data_type: 'synthetic', 'real', or None (uses first available if None)
             test_case_idx: Index of test case to use (default: 0)
             compiler_flags: Optional compiler flags to use during compilation
+            optimize_level: Optimization level for compilation (default: -O2)
 
         Returns:
             Dictionary with the following structure:
@@ -627,12 +744,12 @@ class ExebenchEvaluator:
                 - 'functions': Dictionary of decompiled functions
                 - 'matching_function': Information about the matching function (if found)
         """
-        # Get the executable path
-        executable = self._get_executable(
+        # Compile a specialized executable for decompilation that has only
+        # the target function and a blank main, without the test harness
+        executable = self.compile_for_decompilation(
             data_type=data_type,
-            test_case_idx=test_case_idx,
-            is_reference=True,
             compiler_flags=compiler_flags,
+            optimize_level=optimize_level,
         )
 
         # Run decompilation
@@ -653,7 +770,8 @@ class ExebenchEvaluator:
         data_type=None,
         test_case_idx=0,
         compiler_flags=None,
-    ) -> Dict[str, Any]:
+        optimize_level="-O2",
+    ) -> Optional[Dict[str, Any]]:
         """Find the decompiled function that matches the current function name.
 
         This method searches through a dictionary of decompiled functions to find the one
@@ -666,6 +784,7 @@ class ExebenchEvaluator:
             data_type: 'synthetic', 'real', or None (uses first available if None)
             test_case_idx: Index of test case to use (default: 0)
             compiler_flags: Optional compiler flags to use during compilation
+            optimize_level: Optimization level for compilation (default: -O2)
 
         Returns:
             Dictionary with the decompiled function information containing:
@@ -683,6 +802,7 @@ class ExebenchEvaluator:
                 data_type=data_type,
                 test_case_idx=test_case_idx,
                 compiler_flags=compiler_flags,
+                optimize_level=optimize_level,
             )
 
         func_name = self.func_name
@@ -796,6 +916,7 @@ class ExebenchEvaluator:
                     flags=compiler_flags,
                     idx=test_case_idx,
                     value=output,
+                    func_def=None,  # Pass None for reference implementation
                 )
             else:
                 tc_cache.set(
@@ -1319,20 +1440,13 @@ class ExebenchEvaluator:
                     raise ValueError("No data types available")
 
             # Compile the executable (will use cache if available)
-            executables = self._compile(
+            executable = self._get_executable(
                 data_type=data_type,
-                compiler_flags=compiler_flags,
-                dummy_func_idx=test_case_idx,
+                test_case_idx=test_case_idx,
                 is_reference=is_reference,
                 func_def=func_def,
+                compiler_flags=compiler_flags,
             )
-
-            if data_type not in executables:
-                raise ValueError(
-                    f"Failed to compile executable for data type {data_type}"
-                )
-
-            executable = executables[data_type]
 
         cmd = f"objdump -d {executable}"
         process = subprocess.Popen(
@@ -1348,7 +1462,7 @@ class ExebenchEvaluator:
         return stdout.decode("utf-8")
 
     def clear_cache(self):
-        """Clear the cache of compiled executables."""
+        """Clear the cache of compiled executables and clean up temporary directories."""
         # Clear the specialized caches
         for cache_obj in [
             self._reference_exe_cache,
@@ -1356,10 +1470,28 @@ class ExebenchEvaluator:
             self._reference_tc_cache,
             self._decompiled_tc_cache,
         ]:
-            for (
-                item_value
-            ) in cache_obj.cache.values():  # Renamed path to item_value for clarity
+            for item_value in cache_obj.cache.values():
                 # Only attempt to remove if it's a Path object and exists
                 if isinstance(item_value, Path) and item_value.exists():
-                    os.remove(item_value)
+                    try:
+                        os.remove(item_value)
+                    except (OSError, IOError) as e:
+                        print(
+                            f"Warning: Failed to remove cached file {item_value}: {e}"
+                        )
+            # Clear the cache dictionary
             cache_obj.cache.clear()
+
+        # Clean up any temporary directories
+        for temp_dir in self._temp_dirs[:]:
+            if os.path.exists(temp_dir):
+                try:
+                    shutil.rmtree(temp_dir)
+                    self._temp_dirs.remove(temp_dir)
+                except (OSError, IOError) as e:
+                    print(
+                        f"Warning: Failed to clean up temporary directory {temp_dir}: {e}"
+                    )
+
+        # Empty the list after cleanup
+        self._temp_dirs = []
