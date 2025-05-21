@@ -9,21 +9,23 @@ def main():
     n = 2
 
     dataset = load_dataset("jordiae/exebench", split=split, trust_remote_code=True)
-    dataset = dataset.select(range(n))
+    dataset = dataset.select([1])
 
     def per_row(row):
         try:
             ee = ExebenchEvaluator(row)
 
-            decompile = ee.find_decompiled_function()
-            import pprint
+            decompile = ee.find_decompiled_function(optimize_level="-O0")
+            assert decompile is not None
 
+            import pprint
             pprint.pprint(decompile)
-            print("before compile_results")
+
+            print(f"before compile_results {decompile['code']}")
             try:
-                compile_results = ee.compile_decompiled(
-                    decompiled_func=decompile["code"]
-                )
+                code = decompile["header"] + "\n" + decompile["code"]
+                open("/tmp/code.c", "w").write(code)
+                compile_results = ee.compile_decompiled(decompiled_func=code)
             except RuntimeError as e:
                 print(f"Exception when compiling: {e} {type(e).__name__}")
                 compile_results = None
