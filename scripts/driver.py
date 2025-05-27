@@ -15,15 +15,20 @@ def main():
         try:
             ee = ExebenchEvaluator(row)
 
-            decompile = ee.find_decompiled_function(optimize_level="-O0")
+            # Step 1: First compile the function for decompilation with specified optimization level
+            binary_path = ee.compile_for_decompilation(optimize_level="-O0")
+            
+            # Step 2: Then decompile the compiled binary
+            decompile = ee.decompile_exebench_function(binary_path)
             assert decompile is not None
 
             import pprint
             pprint.pprint(decompile)
 
-            print(f"before compile_results {decompile['code']}")
+            print(f"before compile_results {decompile['source']}")
             try:
-                code = decompile["header"] + "\n" + decompile["code"]
+                code = decompile["header"] + "\n" + decompile["source"]
+                print(code)
                 open("/tmp/code.c", "w").write(code)
                 compile_results = ee.compile_decompiled(decompiled_func=code)
             except RuntimeError as e:

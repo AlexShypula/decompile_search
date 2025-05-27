@@ -676,8 +676,10 @@ int main() {{
             # Check if the C file was created
             if os.path.exists(output_c_file):
                 with open(output_c_file, "r") as f:
-                    content = f.read()
-                
+                    content = f.readlines()
+                    assert "#include" in content[0], "Expected include in first line"
+                    content = "\n".join(content[1:])
+
                 # Store the source content directly without regex extraction
                 result["source"] = content
                 
