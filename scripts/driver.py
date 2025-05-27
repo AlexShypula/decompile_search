@@ -28,7 +28,6 @@ def main():
             print(f"before compile_results {decompile['source']}")
             try:
                 code = decompile["header"] + "\n" + decompile["source"]
-                print(code)
                 open("/tmp/code.c", "w").write(code)
                 compile_results = ee.compile_decompiled(decompiled_func=code)
             except RuntimeError as e:
