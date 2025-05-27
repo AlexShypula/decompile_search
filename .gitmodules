@@ -1,0 +1,3 @@
+[submodule "src/GhidraFunctionCPPExporter"]
+	path = src/GhidraFunctionCPPExporter
+	url = https://github.com/edmcman/GhidraFunctionCPPExporter
