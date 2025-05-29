@@ -5,6 +5,7 @@ import tempfile
 import subprocess
 import re
 import contextlib
+import logging
 from pathlib import Path
 from typing import Dict, List, Tuple, Union, Optional, Any
 from ast import literal_eval
@@ -14,6 +15,9 @@ import shutil
 # Constants for include paths (mirroring notebook setup)
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
 _SYNTH_LIBS_PATH = "/workspaces/decompile_search/data/exebench/exebench/"
+
+# Configure logger
+logger = logging.getLogger(__name__)
 
 
 class GenericCache:
@@ -128,6 +132,9 @@ class CompileAndLinkAssembler:
                 cpp_wrapper,
             )
 
+            logger.debug(f"combined_header: {combined_header}")
+            logger.debug(f"modified_cpp_wrapper: {modified_cpp_wrapper}")
+
             # Write the modified wrapper to a file
             with self._get_tmp_path(
                 content=modified_cpp_wrapper, suffix=".cpp"
@@ -145,7 +152,8 @@ class CompileAndLinkAssembler:
 
                     # Check for errors but exclude warnings about bool redefinition
                     if stderr and "error:" in stderr:
-                        print(f"Compilation failed: {stderr}")
+                        logger.error(f"Compilation failed: {stderr}")
+
                         raise RuntimeError(f"Command failed with errors: {stderr}")
 
                     # Ensure the file is executable
@@ -510,6 +518,12 @@ class ExebenchEvaluator:
         if decompiled_func is None:
             raise ValueError("decompiled_func must be provided for decompiled compilation")
 
+        logger.info(
+            f"Starting decompiled function compilation for '{self.func_name}' "
+            f"(data_type={data_type}, flags={compiler_flags}, dummy_idx={dummy_func_idx}, "
+            f"func_def_length={len(decompiled_func) if decompiled_func else 0})"
+        )
+
         cache = self._decompiled_exe_cache
         results = {}
 
@@ -618,27 +632,80 @@ class ExebenchEvaluator:
             flags = compiler_flags or "-O0"
             include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
             
+            logger.debug(
+                f"Starting separate compilation process for '{self.func_name}' "
+                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+                f"flags={flags}, output_dir={output_dir})"
+            )
+            
             # Compile implementation to object file
             impl_obj_path = os.path.join(output_dir, "impl.o")
             impl_cmd = f"gcc -c -fpermissive -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
-            subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if logger.isEnabledFor(logging.DEBUG):
+                subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            else:
+                subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
             # Compile wrapper to object file
             wrapper_obj_path = os.path.join(output_dir, "wrapper.o")
             wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
-            subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if logger.isEnabledFor(logging.DEBUG):
+                subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            else:
+                subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
             # Step 4: Link object files
             executable_path = os.path.join(output_dir, "executable")
             link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
-            subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if logger.isEnabledFor(logging.DEBUG):
+                subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            else:
+                subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
             # Make executable
             os.chmod(executable_path, 0o755)
             
+            logger.info(
+                f"Successfully compiled decompiled function '{self.func_name}' using separate compilation "
+                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+                f"executable_path={executable_path})"
+            )
+            
             return Path(executable_path)
             
+        except subprocess.CalledProcessError as e:
+            logger.error(
+                f"Compilation failed for decompiled function '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+                f"flags={compiler_flags}, output_dir={output_dir})"
+            )
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(
+                f"Compilation failed for decompiled function '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+            ) from e
+        except (OSError, IOError) as e:
+            logger.error(
+                f"File system error during compilation for '{self.func_name}': {e} "
+                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+                f"error_code={getattr(e, 'errno', None)}, output_dir={output_dir})"
+            )
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(f"File system error during compilation: {e}") from e
         except Exception as e:
+            logger.error(
+                f"Unexpected error during decompiled function compilation for '{self.func_name}': "
+                f"{e} ({type(e).__name__}) "
+                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+                f"flags={compiler_flags}, output_dir={output_dir})"
+            )
             # Clean up directory in case of errors
             if os.path.exists(output_dir):
                 shutil.rmtree(output_dir)
@@ -721,6 +788,7 @@ int main() {{
 
         # Create a temporary directory for compilation
         output_dir = tempfile.mkdtemp(prefix="decompile_")
+        temp_file_path = None  # Initialize to handle potential errors
 
         try:
             # Compile using standard compilation approach to handle all dependencies
@@ -749,8 +817,55 @@ int main() {{
             # Clean up the temporary file
             os.remove(temp_file_path)
 
+        except subprocess.CalledProcessError as e:
+            logger.error(
+                f"Compilation failed for decompilation target '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                f"(data_type={data_type}, flags={compiler_flags}, "
+                f"optimize_level={optimize_level}, output_dir={output_dir})"
+            )
+            # Clean up directory and temporary file in case of errors
+            if temp_file_path and os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except OSError:
+                    pass
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(
+                f"Compilation failed for decompilation target '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+            ) from e
+        except (OSError, IOError) as e:
+            logger.error(
+                f"File system error during decompilation target compilation for '{self.func_name}': {e} "
+                f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
+                f"output_dir={output_dir}, temp_file={temp_file_path})"
+            )
+            # Clean up directory and temporary file in case of errors
+            if temp_file_path and os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except OSError:
+                    pass
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(f"File system error during compilation: {e}") from e
         except Exception as e:
-            # Clean up directory in case of errors
+            logger.error(
+                f"Unexpected error during decompilation target compilation for '{self.func_name}': "
+                f"{e} ({type(e).__name__}) "
+                f"(data_type={data_type}, flags={compiler_flags}, "
+                f"optimize_level={optimize_level}, output_dir={output_dir})"
+            )
+            # Clean up directory and temporary file in case of errors
+            if temp_file_path and os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except OSError:
+                    pass
             if os.path.exists(output_dir):
                 shutil.rmtree(output_dir)
             raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
@@ -775,6 +890,12 @@ int main() {{
                 - 'header': The C header file content
                 - 'source': The decompiled source code
         """
+        logger.info(
+            f"Starting binary decompilation for '{self.func_name}' "
+            f"(binary_path={binary_path}, "
+            f"binary_size={os.path.getsize(binary_path) if os.path.exists(binary_path) else None})"
+        )
+        
         # Create a temporary directory for decompilation outputs
         with tempfile.TemporaryDirectory() as output_dir:
             # Get the basename of the binary file
@@ -791,14 +912,36 @@ int main() {{
             # Use include_functions_only to target just the specific function
             cmd = f"{export_script} {binary_path} output_dir {output_dir} include_functions_only \"{self.func_name}\" create_header_file true"
             
-            print(f"Running GhidraFunctionCPPExporter with command: {cmd}")
+            # Only display the command if debug logging is enabled
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"Running GhidraFunctionCPPExporter with command: {cmd}")
             
             # Run the exporter with the environment variables
             try:
-                subprocess.run(cmd, shell=True, check=True)
+                if logger.isEnabledFor(logging.DEBUG):
+                    result = subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True)
+                else:
+                    result = subprocess.run(cmd, shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+                
+                # Only display the output if debug logging is enabled
+                if logger.isEnabledFor(logging.DEBUG):
+                    if result.stdout:
+                        logger.debug(f"GhidraFunctionCPPExporter stdout:\n{result.stdout}")
+                    if result.stderr:
+                        logger.debug(f"GhidraFunctionCPPExporter stderr:\n{result.stderr}")
+                        
             except subprocess.CalledProcessError as e:
-                print(f"Error running GhidraFunctionCPPExporter: {e}")
-                raise RuntimeError(f"Failed to decompile binary {binary_path} with GhidraFunctionCPPExporter.")
+                logger.error(
+                    f"GhidraFunctionCPPExporter failed to decompile binary '{binary_path}' for function '{self.func_name}': "
+                    f"Command '{e.cmd}' returned code {e.returncode}. "
+                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                    f"(output_dir={output_dir}, expected_files={output_c_file}, {output_h_file})"
+                )
+                raise RuntimeError(
+                    f"Failed to decompile binary {binary_path} with GhidraFunctionCPPExporter. "
+                    f"Command '{e.cmd}' returned code {e.returncode}. "
+                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+                ) from e
 
             result = {}  # Main result dictionary
             header_content = None
@@ -825,8 +968,19 @@ int main() {{
                 # Store the source content directly without regex extraction
                 result["source"] = content
                 
+                logger.info(
+                    f"Successfully completed binary decompilation for '{self.func_name}' "
+                    f"(binary_path={binary_path}, header_length={len(result['header'])}, "
+                    f"source_length={len(result['source'])})"
+                )
+                
                 return result
             else:
+                logger.error(
+                    f"No C file found after decompilation for '{self.func_name}' from binary '{binary_path}'. "
+                    f"Expected file: {output_c_file}. "
+                    f"Files in output dir: {os.listdir(output_dir) if os.path.exists(output_dir) else []}"
+                )
                 raise RuntimeError(f"No C file found for binary {binary_path}. Decompilation failed.")
 
 
@@ -1487,8 +1641,8 @@ int main() {{
                     try:
                         os.remove(item_value)
                     except (OSError, IOError) as e:
-                        print(
-                            f"Warning: Failed to remove cached file {item_value}: {e}"
+                        logger.warning(
+                            f"Failed to remove cached file {item_value}: {e}"
                         )
             # Clear the cache dictionary
             cache_obj.cache.clear()
@@ -1500,8 +1654,8 @@ int main() {{
                     shutil.rmtree(temp_dir)
                     self._temp_dirs.remove(temp_dir)
                 except (OSError, IOError) as e:
-                    print(
-                        f"Warning: Failed to clean up temporary directory {temp_dir}: {e}"
+                    logger.warning(
+                        f"Failed to clean up temporary directory {temp_dir}: {e}"
                     )
 
         # Empty the list after cleanup
