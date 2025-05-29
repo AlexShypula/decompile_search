@@ -5,8 +5,12 @@ FROM huggingface/transformers-pytorch-gpu@sha256:8b2a367f318ab9ae2ba40c32f5f3f70
 # Set working directory
 WORKDIR /workspace
 
+# Cache stuff
+RUN rm -f /etc/apt/apt.conf.d/docker-clean
+
 # Install system dependencies including build tools and development packages
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt \
+    apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     gcc \
     g++ \
@@ -33,15 +37,16 @@ RUN ln -sf /usr/bin/python3 /usr/bin/python && \
     ln -sf /usr/bin/pip3 /usr/bin/pip
 
 # Download and install Amazon Corretto 21 JDK
-RUN wget -O /tmp/amazon-corretto-21.deb https://corretto.aws/downloads/latest/amazon-corretto-21-x64-linux-jdk.deb && \
+RUN --mount=type=cache,target=/var/cache/wget \
+    wget -c -O /var/cache/wget/amazon-corretto-21.deb https://corretto.aws/downloads/latest/amazon-corretto-21-x64-linux-jdk.deb && \
     apt-get update && \
-    apt-get install -y /tmp/amazon-corretto-21.deb && \
-    rm /tmp/amazon-corretto-21.deb && \
+    apt-get install -y /var/cache/wget/amazon-corretto-21.deb && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
 # Install any additional Python dependencies you might need
-RUN pip install --no-cache-dir \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install \
     black \
     jupyter \
     matplotlib \
@@ -57,12 +62,12 @@ ENV PYTHONPATH=/workspace:${PYTHONPATH}
 ENV JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto
 
 # Download and install Ghidra 11.3.2
-RUN mkdir -p /opt/ghidra && \
-    wget -q https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.3.2_build/ghidra_11.3.2_PUBLIC_20250415.zip -O /tmp/ghidra.zip && \
-    unzip -q /tmp/ghidra.zip -d /opt && \
+RUN --mount=type=cache,target=/var/cache/wget \
+    mkdir -p /opt/ghidra && \
+    wget -c -O /var/cache/wget/ghidra_11.3.2_PUBLIC_20250415.zip https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.3.2_build/ghidra_11.3.2_PUBLIC_20250415.zip && \
+    unzip -q /var/cache/wget/ghidra_11.3.2_PUBLIC_20250415.zip -d /opt && \
     mv /opt/ghidra_11.3.2_PUBLIC/* /opt/ghidra/ && \
     rm -rf /opt/ghidra_11.3.2_PUBLIC && \
-    rm /tmp/ghidra.zip && \
     chmod +x /opt/ghidra/ghidraRun
 
 ENV GHIDRA_INSTALL_DIR=/opt/ghidra
