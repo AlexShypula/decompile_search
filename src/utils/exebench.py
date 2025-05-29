@@ -489,6 +489,11 @@ class ExebenchEvaluator:
     ) -> Dict[str, Path]:
         """Compile decompiled implementation.
 
+        This implementation compiles the wrapper/test code with the correct function signature
+        and the decompiled function implementation separately, then links them together.
+        This addresses the issue where the function signature recovered by the decompiler
+        may not match the one expected by the test harness.
+
         Args:
             decompiled_func: Decompiled function definition
             data_type: 'synthetic', 'real', or 'both'
@@ -497,14 +502,147 @@ class ExebenchEvaluator:
 
         Returns:
             Dictionary mapping data type to executable path
+            
+        Raises:
+            ValueError: If decompiled_func is None or no data types are available
+            RuntimeError: If compilation or linking fails
         """
-        return self._compile(
-            data_type=data_type,
-            compiler_flags=compiler_flags,
-            dummy_func_idx=dummy_func_idx,
-            is_reference=False,
-            func_def=decompiled_func,
-        )
+        if decompiled_func is None:
+            raise ValueError("decompiled_func must be provided for decompiled compilation")
+
+        cache = self._decompiled_exe_cache
+        results = {}
+
+        # Process each data type if available
+        data_types_to_process = []
+        if data_type in ["synthetic", "both"] and self.synthetic["available"]:
+            data_types_to_process.append(("synthetic", True))
+        if data_type in ["real", "both"] and self.real["available"]:
+            data_types_to_process.append(("real", False))
+
+        for dt_name, is_synthetic in data_types_to_process:
+            # Check if already in cache
+            executable_path = cache.get(
+                is_synthetic=is_synthetic,
+                flags=compiler_flags,
+                idx=dummy_func_idx,
+                func_def=decompiled_func,
+            )
+
+            if not executable_path:
+                executable_path = self._compile_decompiled_separate(
+                    decompiled_func=decompiled_func,
+                    is_synthetic=is_synthetic,
+                    dummy_func_idx=dummy_func_idx,
+                    compiler_flags=compiler_flags,
+                )
+                
+                # Add to cache
+                cache.set(
+                    is_synthetic=is_synthetic,
+                    flags=compiler_flags,
+                    idx=dummy_func_idx,
+                    value=executable_path,
+                    func_def=decompiled_func,
+                )
+
+            results[dt_name] = executable_path
+
+        return results
+
+    def _compile_decompiled_separate(
+        self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags
+    ) -> Path:
+        """Helper method to compile decompiled function using separate compilation and linking.
+        
+        Args:
+            decompiled_func: Decompiled function definition
+            is_synthetic: Whether to use synthetic or real data
+            dummy_func_idx: Index of dummy function to use
+            compiler_flags: Optional compiler flags
+            
+        Returns:
+            Path to compiled executable
+            
+        Raises:
+            RuntimeError: If compilation or linking fails
+        """
+        # Select data source
+        data_dict = self.synthetic if is_synthetic else self.real
+        
+        # Create a temporary directory for compilation artifacts
+        output_dir = tempfile.mkdtemp(prefix="decompile_")
+        self._temp_dirs.append(output_dir)
+        
+        try:
+            # Extract components
+            deps = data_dict["deps"]
+            dummy_func = data_dict["io_pairs"]["dummy_funcs"][dummy_func_idx]
+            func_signature = self.func_head_types
+            wrapper = data_dict["exe_wrapper"]
+            
+            # Step 1: Create wrapper file with correct function signature
+            wrapper_file_path = os.path.join(output_dir, "wrapper.cpp")
+            wrapper_header = f"""
+// Forward declarations and type definitions
+{deps}
+
+// Dummy function implementations
+{dummy_func}
+
+// Function declaration (correct signature)
+{func_signature};
+"""
+            
+            with open(wrapper_file_path, "w") as f:
+                # Replace any #include of the function implementation with our header
+                modified_wrapper = re.sub(
+                    r"#include\s+\"[^\"]+\.c\"",  # Match any #include "*.c" pattern
+                    wrapper_header,
+                    wrapper,
+                )
+                f.write(modified_wrapper)
+            
+            # Step 2: Create implementation file with decompiled function
+            impl_file_path = os.path.join(output_dir, "impl.c")
+            with open(impl_file_path, "w") as f:
+                f.write(f"""
+// Forward declarations and type definitions
+{deps}
+
+// Decompiled function implementation
+{decompiled_func}
+""")
+            
+            # Step 3: Compile both files to object files
+            flags = compiler_flags or "-O0"
+            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
+            
+            # Compile implementation to object file
+            impl_obj_path = os.path.join(output_dir, "impl.o")
+            impl_cmd = f"gcc -c -fpermissive -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
+            subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            
+            # Compile wrapper to object file
+            wrapper_obj_path = os.path.join(output_dir, "wrapper.o")
+            wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
+            subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            
+            # Step 4: Link object files
+            executable_path = os.path.join(output_dir, "executable")
+            link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
+            subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            
+            # Make executable
+            os.chmod(executable_path, 0o755)
+            
+            return Path(executable_path)
+            
+        except Exception as e:
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(f"Failed to compile decompiled function: {e}") from e
 
     def compile_for_decompilation(
         self,
@@ -525,6 +663,10 @@ class ExebenchEvaluator:
 
         Returns:
             Path to the compiled executable
+            
+        Raises:
+            ValueError: If no data types are available
+            RuntimeError: If compilation fails
         """
         # Determine data type if not specified
         if data_type is None:
@@ -611,7 +753,7 @@ int main() {{
             # Clean up directory in case of errors
             if os.path.exists(output_dir):
                 shutil.rmtree(output_dir)
-            raise e
+            raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
 
         # Track this directory for later cleanup
         self._temp_dirs.append(output_dir)
