@@ -30,6 +30,8 @@ def main():
                         help='Output file to save results (optional)')
     parser.add_argument('--shuffle', action='store_true',
                         help='Shuffle the dataset before processing')
+    parser.add_argument('--num-proc', type=int, default=1,
+                        help='Number of processes to use for dataset mapping (default: 1)')
     
     args = parser.parse_args()
     
@@ -37,7 +39,7 @@ def main():
     setup_logging(debug=args.debug)
     
     logger = logging.getLogger(__name__)
-    logger.info(f"Starting driver with split={args.split}, n={args.num_samples}, debug={args.debug}, shuffle={args.shuffle}")
+    logger.info(f"Starting driver with split={args.split}, n={args.num_samples}, debug={args.debug}, shuffle={args.shuffle}, num_proc={args.num_proc}")
 
     split = args.split
     n = args.num_samples
@@ -89,7 +91,7 @@ def main():
             return {}
 
     logger.info("Starting dataset mapping")
-    dataset2 = dataset.map(per_row, num_proc=1, load_from_cache_file=False, with_indices=True)
+    dataset2 = dataset.map(per_row, num_proc=args.num_proc, load_from_cache_file=False, with_indices=True)
 
     # Save dataset2 to a file if output file is specified
     if args.output_file:
