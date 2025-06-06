@@ -28,6 +28,7 @@ RUN --mount=type=cache,target=/var/cache/apt \
     python3-pip \
     python3-dev \
     nano \
+    jq \
     libxtst6 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
@@ -50,6 +51,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     black \
     jupyter \
     matplotlib \
+    hjson \
     pandas \
     scikit-learn \
     seaborn \

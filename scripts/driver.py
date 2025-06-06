@@ -1,3 +1,4 @@
+#!/usr/bin/env python
 from datasets import load_dataset
 from src.utils.exebench import ExebenchEvaluator
 import pprint
@@ -25,6 +26,10 @@ def main():
                         help='Dataset split to use (default: test_synth)')
     parser.add_argument('-n', '--num-samples', type=int, default=2,
                         help='Number of samples to process (default: 2)')
+    parser.add_argument('-o', '--output-file',
+                        help='Output file to save results (optional)')
+    parser.add_argument('--shuffle', action='store_true',
+                        help='Shuffle the dataset before processing')
     
     args = parser.parse_args()
     
@@ -32,21 +37,24 @@ def main():
     setup_logging(debug=args.debug)
     
     logger = logging.getLogger(__name__)
-    logger.info(f"Starting driver with split={args.split}, n={args.num_samples}, debug={args.debug}")
+    logger.info(f"Starting driver with split={args.split}, n={args.num_samples}, debug={args.debug}, shuffle={args.shuffle}")
 
     split = args.split
     n = args.num_samples
 
     dataset = load_dataset("jordiae/exebench", split=split, trust_remote_code=True)
+    
+    # Shuffle the dataset if requested
+    if args.shuffle:
+        logger.info("Shuffling dataset")
+        dataset = dataset.shuffle()
+        
     dataset = dataset.select(range(n))
 
     def per_row(row, n):
         logger = logging.getLogger(__name__)
         logger.debug(f"Processing row {n} with keys: {list(row.keys())}")
         
-        import pdb
-        pdb.set_trace()
-
         try:
             ee = ExebenchEvaluator(row)
 
@@ -70,7 +78,7 @@ def main():
                 compile_results = ee.compile_decompiled(decompiled_func=code, compiler_flags="-DNO_BOOL")
                 logger.info(f"Row {n} compilation successful!")
             except RuntimeError as e:
-                logger.error(f"Row {n} compilation failed: {e} ({type(e).__name__})")
+                logger.debug(f"Row {n} compilation failed: {e} ({type(e).__name__})")
                 outputs["recompile_error"] = str(e)
 
             #pprint.pprint(outputs)
@@ -83,9 +91,15 @@ def main():
     logger.info("Starting dataset mapping")
     dataset2 = dataset.map(per_row, num_proc=1, load_from_cache_file=False, with_indices=True)
 
+    # Save dataset2 to a file if output file is specified
+    if args.output_file:
+        logger.info(f"Saving results to {args.output_file}")
+        dataset2.to_json(args.output_file)
+
     for idx, r in enumerate(dataset2):
         print(f"Row {idx} {r['fname']}:")
-        pprint.pprint(r['decompile'])
+        if 'decompile' in r:
+            pprint.pprint(r['decompile'])
         print(f"Errors recompiling {idx} {r['fname']}: {r['recompile_error']}")
 
     logger.info("Driver completed successfully")
