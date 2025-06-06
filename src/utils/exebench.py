@@ -619,14 +619,13 @@ class ExebenchEvaluator:
             
             # Step 2: Create implementation file with decompiled function
             impl_file_path = os.path.join(output_dir, "impl.c")
-            with open(impl_file_path, "w") as f:
-                f.write(f"""
-// Forward declarations and type definitions
-{deps}
-
+            impl_str = f"""
 // Decompiled function implementation
 {decompiled_func}
-""")
+"""
+            logger.debug(f"Compiling decompiled implementation: {impl_str}")
+            with open(impl_file_path, "w") as f:
+                f.write(impl_str)
             
             # Step 3: Compile both files to object files
             flags = compiler_flags or "-O0"
@@ -640,27 +639,18 @@ class ExebenchEvaluator:
             
             # Compile implementation to object file
             impl_obj_path = os.path.join(output_dir, "impl.o")
-            impl_cmd = f"gcc -c -fpermissive -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
-            if logger.isEnabledFor(logging.DEBUG):
-                subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            else:
-                subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            impl_cmd = f"gcc -c -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
+            subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
             # Compile wrapper to object file
             wrapper_obj_path = os.path.join(output_dir, "wrapper.o")
             wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
-            if logger.isEnabledFor(logging.DEBUG):
-                subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            else:
-                subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
             # Step 4: Link object files
             executable_path = os.path.join(output_dir, "executable")
             link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
-            if logger.isEnabledFor(logging.DEBUG):
-                subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            else:
-                subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
             # Make executable
             os.chmod(executable_path, 0o755)
@@ -811,6 +801,11 @@ int main() {{
                 stderr=subprocess.PIPE,
             )
 
+            # Strip debug symbols but keep the primary function symbol
+            # Disabled because we don't want to strip the stub functions either...
+            #strip_cmd = f"strip --keep-symbol={self.func_name} {exe_path}"
+            #subprocess.run(strip_cmd, shell=True, check=True)
+
             # Make the executable file readable by the user
             os.chmod(exe_path, 0o755)
 
@@ -915,7 +910,6 @@ int main() {{
             # Only display the command if debug logging is enabled
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug(f"Running GhidraFunctionCPPExporter with command: {cmd}")
-            
             # Run the exporter with the environment variables
             try:
                 if logger.isEnabledFor(logging.DEBUG):
@@ -982,10 +976,6 @@ int main() {{
                     f"Files in output dir: {os.listdir(output_dir) if os.path.exists(output_dir) else []}"
                 )
                 raise RuntimeError(f"No C file found for binary {binary_path}. Decompilation failed.")
-
-
-
-
 
     def _compile_implementation(
         self, deps, dummy_func, func_signature, func_def, wrapper, compiler_flags
