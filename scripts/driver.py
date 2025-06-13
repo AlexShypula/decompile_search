@@ -56,8 +56,6 @@ def main():
 
     def per_row(row, n):
         row["decompile"] = None
-        row["recompile_error"] = None
-        row["recomputed_reference_output"] = None
         logger = logging.getLogger(__name__)
         logger.debug(f"Processing row {n} with keys: {list(row.keys())}")
         
@@ -72,15 +70,16 @@ def main():
             row['decompile'] = decompile
             assert decompile is not None
 
-            try:
-                code = decompile["header"] + "\n" + decompile["source"]
-                open("/tmp/code.c", "w").write(code)
+            # Don't worry about recompiling for now
+            # try:
+            #     code = decompile["header"] + "\n" + decompile["source"]
+            #     open("/tmp/code.c", "w").write(code)
                 
-                compile_results = ee.compile_decompiled(decompiled_func=code, compiler_flags="-DNO_BOOL")
-                logger.info(f"Row {n} compilation successful!")
-            except RuntimeError as e:
-                logger.debug(f"Row {n} compilation failed: {e} ({type(e).__name__})")
-                row["recompile_error"] = str(e)
+            #     compile_results = ee.compile_decompiled(decompiled_func=code, compiler_flags="-DNO_BOOL")
+            #     logger.info(f"Row {n} compilation successful!")
+            # except RuntimeError as e:
+            #     logger.debug(f"Row {n} compilation failed: {e} ({type(e).__name__})")
+            #     row["recompile_error"] = str(e)
 
             return row
         except RuntimeError as e:
@@ -99,7 +98,7 @@ def main():
         print(f"Row {idx} {r['fname']}:")
         if 'decompile' in r:
             pprint.pprint(r['decompile'])
-        print(f"Errors recompiling {idx} {r['fname']}: {r['recompile_error']}")
+        #print(f"Errors recompiling {idx} {r['fname']}: {r['recompile_error']}")
 
     logger.info("Driver completed successfully")
     return dataset2
