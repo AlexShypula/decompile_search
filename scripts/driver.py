@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 from datasets import load_dataset
 from src.utils.exebench import ExebenchEvaluator
+import json
 import pprint
 import argparse
 import logging
@@ -54,6 +55,9 @@ def main():
     dataset = dataset.select(range(n))
 
     def per_row(row, n):
+        row["decompile"] = None
+        row["recompile_error"] = None
+        row["recomputed_reference_output"] = None
         logger = logging.getLogger(__name__)
         logger.debug(f"Processing row {n} with keys: {list(row.keys())}")
         
@@ -65,13 +69,8 @@ def main():
             
             # Step 2: Then decompile the compiled binary
             decompile = ee.decompile_exebench_function(binary_path)
+            row['decompile'] = decompile
             assert decompile is not None
-
-            outputs = {
-                "decompile": decompile,
-                "recompile_error": None,
-                # "reference_outputs": json.dumps(ee.get_reference_outputs()),
-            }
 
             try:
                 code = decompile["header"] + "\n" + decompile["source"]
@@ -81,14 +80,12 @@ def main():
                 logger.info(f"Row {n} compilation successful!")
             except RuntimeError as e:
                 logger.debug(f"Row {n} compilation failed: {e} ({type(e).__name__})")
-                outputs["recompile_error"] = str(e)
+                row["recompile_error"] = str(e)
 
-            #pprint.pprint(outputs)
-
-            return outputs
+            return row
         except RuntimeError as e:
             logger.error(f"per_row failed with RuntimeError: {e}")
-            return {}
+            return row
 
     logger.info("Starting dataset mapping")
     dataset2 = dataset.map(per_row, num_proc=args.num_proc, load_from_cache_file=False, with_indices=True)
