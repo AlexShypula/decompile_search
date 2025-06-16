@@ -20,6 +20,16 @@ _SYNTH_LIBS_PATH = "/workspaces/decompile_search/data/exebench/exebench/"
 # Configure logger
 logger = logging.getLogger(__name__)
 
+## if we're to link the decompiled function with the wrapper, we need to remove the static from the function definitions
+## as static prevents the function from being linked with the wrapper
+def remove_static_from_functions(code):
+    # Remove static from function definitions
+    # This handles common patterns like:
+    # "static void func(" -> "void func("
+    # "static int func(" -> "int func(" 
+    pattern = r'^(\s*)static\s+(?=\w+\s+\w+\s*\()'
+    return re.sub(pattern, r'\1', code, flags=re.MULTILINE)
+
 
 class GenericCache:
     """Cache for compiled executables."""
@@ -396,8 +406,15 @@ class ExebenchEvaluator:
             cache = self._decompiled_exe_cache
 
         results = {}
-
+        
+                # Process each data type if available
+        data_types_to_process = []
         if data_type in ["synthetic", "both"] and self.synthetic["available"]:
+            data_types_to_process.append(("synthetic", True))
+        if data_type in ["real", "both"] and self.real["available"]:
+            data_types_to_process.append(("real", False))
+
+        for dt_name, is_synthetic in data_types_to_process:
             # Check if already in cache
             executable_path = cache.get(
                 is_synthetic=True,
@@ -407,69 +424,38 @@ class ExebenchEvaluator:
             )
 
             if not executable_path:
-                executable_path = self._compile_implementation(
-                    self.synthetic["deps"],
-                    self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx],
-                    self.func_head_types,
-                    func_def,
-                    self.synthetic["exe_wrapper"],
-                    compiler_flags,
+                # executable_path = self._compile_implementation(
+                #     self.synthetic["deps"],
+                #     self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx],
+                #     self.func_head_types,
+                #     func_def,
+                #     self.synthetic["exe_wrapper"],
+                #     compiler_flags,
+                # )
+                executable_path = self._compile_decompiled_separate(
+                    decompiled_func=func_def,
+                    is_synthetic=is_synthetic,
+                    dummy_func_idx=dummy_func_idx,
+                    compiler_flags=compiler_flags,
                 )
                 # Add to cache
                 if is_reference:
                     cache.set(
-                        is_synthetic=True,
+                        is_synthetic=is_synthetic,
                         flags=compiler_flags,
                         idx=dummy_func_idx,
                         value=executable_path,
                     )
                 else:
                     cache.set(
-                        is_synthetic=True,
+                        is_synthetic=is_synthetic,
                         flags=compiler_flags,
                         idx=dummy_func_idx,
                         value=executable_path,
                         func_def=func_def,
                     )
 
-            results["synthetic"] = executable_path
-
-        if data_type in ["real", "both"] and self.real["available"]:
-            # Check if already in cache
-            executable_path = cache.get(
-                is_synthetic=False,
-                flags=compiler_flags,
-                idx=dummy_func_idx,
-                func_def=func_def if not is_reference else None,
-            )
-
-            if not executable_path:
-                executable_path = self._compile_implementation(
-                    self.real["deps"],
-                    self.real["io_pairs"]["dummy_funcs"][dummy_func_idx],
-                    self.func_head_types,
-                    func_def,
-                    self.real["exe_wrapper"],
-                    compiler_flags,
-                )
-                # Add to cache
-                if is_reference:
-                    cache.set(
-                        is_synthetic=False,
-                        flags=compiler_flags,
-                        idx=dummy_func_idx,
-                        value=executable_path,
-                    )
-                else:
-                    cache.set(
-                        is_synthetic=False,
-                        flags=compiler_flags,
-                        idx=dummy_func_idx,
-                        value=executable_path,
-                        func_def=func_def,
-                    )
-
-            results["real"] = executable_path
+            results[dt_name] = executable_path
 
         return results
 
@@ -592,7 +578,9 @@ class ExebenchEvaluator:
         try:
             # Extract components
             deps = data_dict["deps"]
+            deps = deps if deps else "" ## sometimes deps is None
             dummy_func = data_dict["io_pairs"]["dummy_funcs"][dummy_func_idx]
+            dummy_func = dummy_func if dummy_func else "" ## sometimes dummy_func is None
             func_signature = self.func_head_types
             wrapper = data_dict["exe_wrapper"]
             
@@ -620,12 +608,15 @@ class ExebenchEvaluator:
             
             # Step 2: Create implementation file with decompiled function
             impl_file_path = os.path.join(output_dir, "impl.c")
+            cleaned_decompiled_func = remove_static_from_functions(decompiled_func)
+            if cleaned_decompiled_func != decompiled_func:
+                logger.warning(f"Cleaned a static from the decompiled function")
             impl_str = f"""
 // Forward declarations and type definitions
 {deps}
 
 // Decompiled function implementation
-{decompiled_func}
+{cleaned_decompiled_func}
 """
             logger.debug(f"Compiling decompiled implementation: {impl_str}")
             with open(impl_file_path, "w") as f:
@@ -647,13 +638,15 @@ class ExebenchEvaluator:
             subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
             # Compile wrapper to object file
+            # pytest.set_trace()
             wrapper_obj_path = os.path.join(output_dir, "wrapper.o")
             wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
             subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
             # Step 4: Link object files
             executable_path = os.path.join(output_dir, "executable")
-            link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
+            # link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
+            link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path}  {impl_obj_path} {wrapper_obj_path}"
             subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
             # Make executable
@@ -673,7 +666,11 @@ class ExebenchEvaluator:
                 f"Command '{e.cmd}' returned code {e.returncode}. "
                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
-                f"flags={compiler_flags}, output_dir={output_dir})"
+                f"flags={compiler_flags}, output_dir={output_dir})," 
+                f"******* IMPLEMENTATION *******"
+                f"{impl_str}"
+                f"******* WRAPPER *******"
+                f"{wrapper}"
             )
             # Clean up directory in case of errors
             if os.path.exists(output_dir):
