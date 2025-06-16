@@ -11,6 +11,7 @@ from typing import Dict, List, Tuple, Union, Optional, Any
 from ast import literal_eval
 import glob
 import shutil
+import pytest
 
 # Constants for include paths (mirroring notebook setup)
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
@@ -620,6 +621,9 @@ class ExebenchEvaluator:
             # Step 2: Create implementation file with decompiled function
             impl_file_path = os.path.join(output_dir, "impl.c")
             impl_str = f"""
+// Forward declarations and type definitions
+{deps}
+
 // Decompiled function implementation
 {decompiled_func}
 """
