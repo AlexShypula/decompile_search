@@ -11,11 +11,18 @@ from typing import Dict, List, Tuple, Union, Optional, Any
 from ast import literal_eval
 import glob
 import shutil
+import time
 import pytest
 
 # Constants for include paths (mirroring notebook setup)
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
 _SYNTH_LIBS_PATH = "/workspaces/decompile_search/data/exebench/exebench/"
+
+# Default timeout values (in seconds)
+DEFAULT_COMPILE_TIMEOUT = 120  # 2 minutes for compilation
+DEFAULT_RUN_TIMEOUT = 30       # 30 seconds for test execution
+DEFAULT_DECOMPILE_TIMEOUT = 300 # 5 minutes for decompilation (Ghidra can be slow)
+DEFAULT_DISASSEMBLE_TIMEOUT = 30 # 30 seconds for disassembly
 
 # Configure logger
 logger = logging.getLogger(__name__)
@@ -27,8 +34,100 @@ def remove_static_from_functions(code):
     # This handles common patterns like:
     # "static void func(" -> "void func("
     # "static int func(" -> "int func(" 
-    pattern = r'^(\s*)static\s+(?=\w+\s+\w+\s*\()'
+    # Updated pattern to handle indented functions and be more flexible
+    pattern = r'(\s*)static\s+(?=\w+\s+\w+\s*\()'
     return re.sub(pattern, r'\1', code, flags=re.MULTILINE)
+
+def no_inline(code):
+    # make static inline -> static 
+    if "static" in code:
+        pattern = r'(\s*)static\s+inline\s+(?=\w+\s+\w+\s*\()'
+        return re.sub(pattern, r'\1static ', code, flags=re.MULTILINE)
+    elif "inline" in code:
+        pattern = r'(\s*)inline\s+(?=\w+\s+\w+\s*\()'
+        return re.sub(pattern, r'\1', code, flags=re.MULTILINE)
+    return code
+    
+
+BUILTIN_FUNCTIONS = {
+    # Memory functions (from string.h)
+    'memcpy', 'memmove', 'memset', 'memcmp', 'memchr', 'memccpy',
+    
+    # String functions (from string.h) 
+    'strcpy', 'strncpy', 'strcat', 'strncat', 'strcmp', 'strncmp',
+    'strchr', 'strrchr', 'strstr', 'strlen', 'strerror', 'strtok',
+    'strcoll', 'strxfrm', 'strdup', 'strndup',
+    
+    # I/O functions (from stdio.h)
+    'printf', 'fprintf', 'sprintf', 'snprintf', 'vprintf', 'vfprintf', 'vsprintf',
+    'scanf', 'fscanf', 'sscanf', 'vscanf', 'vfscanf', 'vsscanf',
+    'fopen', 'freopen', 'fclose', 'fflush', 'fread', 'fwrite', 
+    'fgetc', 'fputc', 'fgets', 'fputs', 'puts', 'getchar', 'putchar',
+    'perror', 'remove', 'rename', 'tmpfile', 'tmpnam',
+    
+    # Memory allocation (from stdlib.h)
+    'malloc', 'calloc', 'realloc', 'free', 'aligned_alloc',
+    
+    # Math functions (from math.h)
+    'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+    'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
+    'exp', 'exp2', 'expm1', 'log', 'log10', 'log2', 'log1p',
+    'pow', 'sqrt', 'cbrt', 'hypot', 'ceil', 'floor', 'trunc', 'round',
+    'fabs', 'fmod', 'remainder', 'fmax', 'fmin',
+    
+    # Utility functions (from stdlib.h)
+    'rand', 'srand', 'abs', 'labs', 'llabs', 'div', 'ldiv', 'lldiv',
+    'atoi', 'atol', 'atoll', 'atof', 'strtol', 'strtoll', 'strtoul', 'strtoull',
+    'strtod', 'strtof', 'strtold', 'exit', 'abort', 'atexit', 'quick_exit',
+    'getenv', 'system', 'qsort', 'bsearch',
+    
+    # Character functions (from ctype.h)
+    'isalpha', 'isdigit', 'isalnum', 'isspace', 'ispunct', 'isupper', 'islower',
+    'isprint', 'isgraph', 'iscntrl', 'isxdigit', 'isblank', 'toupper', 'tolower',
+    
+    # Time functions (from time.h)
+    'time', 'clock', 'difftime', 'mktime', 'strftime', 'gmtime', 'localtime',
+    'asctime', 'ctime', 'timespec_get'
+}    
+
+def avoid_builtin_conflicts_cdeps(c_deps_content):
+    """
+    Rename built-in function declarations in c_deps content to avoid conflicts.
+    
+    Args:
+        c_deps_content (str): The c_deps.c file content with forward declarations
+        
+    Returns:
+        str: Modified content with renamed function declarations
+    """
+    
+    for builtin in BUILTIN_FUNCTIONS:
+        # Replace function declarations: int /*<<< orphan*/ memcpy (...) -> memcpy_dummy (...)
+        c_deps_content = re.sub(
+            rf'\b{builtin}\s*\(',
+            f'{builtin}__bench(',
+            c_deps_content
+        )
+    
+    return c_deps_content
+
+def avoid_builtin_conflicts_func_def(func_def, func_name):
+    """
+    Rename built-in function declarations in func_def to avoid conflicts.
+    
+    Args:
+        func_def (str): The function definition with forward declarations
+        
+    Returns:
+        str: Modified content with renamed function declarations
+    """
+
+    # only replace if the function name is a conflict
+    if func_name in BUILTIN_FUNCTIONS:
+        # replace the function name with the dummy function name
+        func_def = re.sub(rf'\b{func_name}\s*\(', f'{func_name}__bench(', func_def)
+    return func_def
+
 
 
 class GenericCache:
@@ -381,6 +480,7 @@ class ExebenchEvaluator:
         dummy_func_idx=0,
         is_reference=True,
         func_def=None,
+        compile_timeout=DEFAULT_COMPILE_TIMEOUT,
     ) -> Dict[str, Path]:
         """Compile implementation (either reference or decompiled).
 
@@ -390,6 +490,7 @@ class ExebenchEvaluator:
             dummy_func_idx: Index of dummy function to use (default: 0)
             is_reference: Whether this is a reference compilation
             func_def: Function definition (None for reference, required for decompiled)
+            compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
 
         Returns:
             Dictionary mapping data type to executable path
@@ -432,11 +533,12 @@ class ExebenchEvaluator:
                 #     self.synthetic["exe_wrapper"],
                 #     compiler_flags,
                 # )
-                executable_path = self._compile_decompiled_separate(
+                executable_path = self._compile_decompiled_separate_asm(
                     decompiled_func=func_def,
                     is_synthetic=is_synthetic,
                     dummy_func_idx=dummy_func_idx,
                     compiler_flags=compiler_flags,
+                    compile_timeout=compile_timeout,
                 )
                 # Add to cache
                 if is_reference:
@@ -552,7 +654,7 @@ class ExebenchEvaluator:
         return results
 
     def _compile_decompiled_separate(
-        self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags
+        self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT
     ) -> Path:
         """Helper method to compile decompiled function using separate compilation and linking.
         
@@ -635,19 +737,28 @@ class ExebenchEvaluator:
             # Compile implementation to object file
             impl_obj_path = os.path.join(output_dir, "impl.o")
             impl_cmd = f"gcc -c -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
-            subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (impl.o)")
             
             # Compile wrapper to object file
             # pytest.set_trace()
             wrapper_obj_path = os.path.join(output_dir, "wrapper.o")
             wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
-            subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (wrapper.o)")
             
             # Step 4: Link object files
             executable_path = os.path.join(output_dir, "executable")
             # link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
             link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path}  {impl_obj_path} {wrapper_obj_path}"
-            subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Linking timed out after {compile_timeout} seconds for function '{self.func_name}'")
             
             # Make executable
             os.chmod(executable_path, 0o755)
@@ -678,7 +789,196 @@ class ExebenchEvaluator:
             raise RuntimeError(
                 f"Compilation failed for decompiled function '{self.func_name}': "
                 f"Command '{e.cmd}' returned code {e.returncode}. "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}" 
+                f"******* IMPLEMENTATION *******"
+                f"{impl_str}"
+                f"******* WRAPPER *******"
+                f"{wrapper}"
+            ) from e
+        except (OSError, IOError) as e:
+            logger.error(
+                f"File system error during compilation for '{self.func_name}': {e} "
+                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+                f"error_code={getattr(e, 'errno', None)}, output_dir={output_dir})"
+            )
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(f"File system error during compilation: {e}") from e
+        except Exception as e:
+            logger.error(
+                f"Unexpected error during decompiled function compilation for '{self.func_name}': "
+                f"{e} ({type(e).__name__}) "
+                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+                f"flags={compiler_flags}, output_dir={output_dir})"
+            )
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(f"Failed to compile decompiled function: {e}") from e
+        
+    def _compile_decompiled_separate_asm(
+        self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT
+    ) -> Path:
+        """Helper method to compile decompiled function using separate compilation and linking.
+        
+        Args:
+            decompiled_func: Decompiled function definition
+            is_synthetic: Whether to use synthetic or real data
+            dummy_func_idx: Index of dummy function to use
+            compiler_flags: Optional compiler flags
+            
+        Returns:
+            Path to compiled executable
+            
+        Raises:
+            RuntimeError: If compilation or linking fails
+        """
+        
+        decompiled_func = no_inline(decompiled_func)
+        decompiled_func = avoid_builtin_conflicts_func_def(decompiled_func, self.func_name)
+        # Select data source
+        data_dict = self.synthetic if is_synthetic else self.real
+        
+        # Create a temporary directory for compilation artifacts
+        output_dir = tempfile.mkdtemp(prefix="decompile_")
+        self._temp_dirs.append(output_dir)
+        
+        impl_asm_str = "// No implementation assembly; potentially compilation failed before the assembly was generated"
+        
+        try:
+            # Extract components
+            deps = data_dict["deps"]
+            deps = deps if deps else "" ## sometimes deps is None
+            deps = avoid_builtin_conflicts_cdeps(deps)
+            dummy_func = data_dict["io_pairs"]["dummy_funcs"][dummy_func_idx]
+            dummy_func = dummy_func if dummy_func else "" ## sometimes dummy_func is None
+            func_signature = self.func_head_types
+            func_signature = avoid_builtin_conflicts_cdeps(func_signature)
+            wrapper = data_dict["exe_wrapper"]
+            
+            # Step 1: Create the c_deps.c file 
+            c_deps_file_path = os.path.join(output_dir, "c_deps.c")
+            # extern {func_signature};
+            
+            # if it doesn't start with extern, add it
+            if not re.search(r"^\s*extern\s+", func_signature):
+                func_signature = f"extern {func_signature}"
+            
+            
+            c_deps_str = f"""
+// Forward declarations and type definitions
+{deps}
+
+// Dummy function implementations
+{dummy_func}
+
+// Function declaration (correct signature)
+{func_signature}; 
+"""
+            with open(c_deps_file_path, "w") as f:
+                f.write(c_deps_str)
+            
+            # Step 2: Create wrapper file with correct function signature
+            wrapper_file_path = os.path.join(output_dir, "wrapper.cpp")
+            wrapper_str = re.sub(
+                    r'extern\s\"C\"\s\{\s.*\s\}', 'extern "C" \n{\n#include "' + c_deps_file_path + '"\n}\n',
+                    wrapper) # replace tmp path            
+            with open(wrapper_file_path, "w") as f:
+                f.write(wrapper_str)
+            
+            # Step 3: Write the implementation file, compile, then obtain the assembly
+            impl_file_path = os.path.join(output_dir, "impl.c")
+            impl_asm_file_path = os.path.join(output_dir, "impl.s")
+            
+            impl_str = f"""
+// Forward declarations and type definitions
+{deps}
+
+// Decompiled function implementation
+{decompiled_func}
+"""
+            logger.debug(f"Compiling decompiled implementation: {impl_str}")
+            with open(impl_file_path, "w") as f:
+                f.write(impl_str)
+            
+            # Step 3: Compile both files to object files
+            flags = compiler_flags or "-O0"
+            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
+            
+            # Step 4: Compile the implementation file to assembly
+            impl_cmd = f"gcc -S -fcommon {flags} -o {impl_asm_file_path} {impl_file_path}"
+            try:
+                subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Assembly compilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
+            
+            # Step 5: Modify the assembly to make the function globally visible
+            with open(impl_asm_file_path, "r") as f:
+                impl_asm_str = f.read()
+            
+            # Add .globl directive for the function if it's not already there
+            func_name = self.func_name
+            if f".globl\t{func_name}" not in impl_asm_str and f".globl {func_name}" not in impl_asm_str:
+                # Find the function definition and add .globl before it
+                pattern = rf"(\s*)\.type\s+{re.escape(func_name)},\s*@function"
+                replacement = rf"\1.globl\t{func_name}\n\1.type\t{func_name}, @function"
+                impl_asm_str = re.sub(pattern, replacement, impl_asm_str)
+                
+                # Write the modified assembly back
+                with open(impl_asm_file_path, "w") as f:
+                    f.write(impl_asm_str)
+            
+            # Step 6: Compile everything to an executable
+            executable_path = os.path.join(output_dir, "executable")
+            link_cmd = f"g++ -fpermissive -fcommon {flags} {include_paths} -o {executable_path}  {impl_asm_file_path} {wrapper_file_path}"
+            try:
+                subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Final linking timed out after {compile_timeout} seconds for function '{self.func_name}'")
+            
+            # Step 7: Make executable
+            os.chmod(executable_path, 0o755)
+                
+            logger.info(
+                f"Successfully compiled decompiled function '{self.func_name}' using separate compilation "
+                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+                f"executable_path={executable_path})"
+            )
+            
+            return Path(executable_path)
+            
+        except subprocess.CalledProcessError as e:
+            logger.error(
+                f"Compilation failed for decompiled function '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+                f"flags={compiler_flags}, output_dir={output_dir})," 
+                f"******* IMPLEMENTATION CODE *******"
+                f"{impl_str}"
+                f"******* IMPLEMENTATION ASM *******"
+                f"{impl_asm_str}"
+                f"******* C DEPS *******"
+                f"{c_deps_str}"
+                f"******* WRAPPER CODE *******"
+                f"{wrapper_str}"
+            )
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(
+                f"Compilation failed for decompiled function '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}" 
+                f"******* IMPLEMENTATION CODE *******"
+                f"{impl_str}"
+                f"******* IMPLEMENTATION ASM *******"
+                f"{impl_asm_str}"
+                f"******* C DEPS *******"
+                f"{c_deps_str}"
+                f"******* WRAPPER CODE *******"
+                f"{wrapper_str}"
             ) from e
         except (OSError, IOError) as e:
             logger.error(
@@ -702,11 +1002,13 @@ class ExebenchEvaluator:
                 shutil.rmtree(output_dir)
             raise RuntimeError(f"Failed to compile decompiled function: {e}") from e
 
+
     def compile_for_decompilation(
         self,
         data_type=None,
         compiler_flags=None,
         optimize_level="-O2",
+        compile_timeout=DEFAULT_COMPILE_TIMEOUT,
     ) -> Path:
         """Compile an executable specifically for decompilation with a blank main.
 
@@ -718,6 +1020,7 @@ class ExebenchEvaluator:
             data_type: 'synthetic', 'real', or None (uses first available)
             compiler_flags: Optional compiler flags
             optimize_level: Optimization level (default: -O2)
+            compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
 
         Returns:
             Path to the compiled executable
@@ -744,6 +1047,8 @@ class ExebenchEvaluator:
             if data_type == "synthetic"
             else self.real["io_pairs"]["dummy_funcs"][0]
         )
+        dummy_funcs = "" if dummy_funcs is None else dummy_funcs
+        deps = "" if deps is None else deps
 
         # Merge compiler flags with optimization level
         if compiler_flags:
@@ -794,13 +1099,17 @@ int main() {{
             include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
             cmd = f"gcc {merged_flags} -fpermissive -fcommon {include_paths} -o {exe_path} {temp_file_path}"
 
-            process = subprocess.run(
-                cmd,
-                shell=True,
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            try:
+                process = subprocess.run(
+                    cmd,
+                    shell=True,
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=compile_timeout,
+                )
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
 
             # Strip debug symbols but keep the primary function symbol
             # Disabled because we don't want to strip the stub functions either...
@@ -820,6 +1129,8 @@ int main() {{
                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
                 f"(data_type={data_type}, flags={compiler_flags}, "
                 f"optimize_level={optimize_level}, output_dir={output_dir})"
+                f"********* minimal_wrapper *********"
+                f"{minimal_wrapper}"
             )
             # Clean up directory and temporary file in case of errors
             if temp_file_path and os.path.exists(temp_file_path):
@@ -833,6 +1144,8 @@ int main() {{
                 f"Compilation failed for decompilation target '{self.func_name}': "
                 f"Command '{e.cmd}' returned code {e.returncode}. "
                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+                f"********* minimal_wrapper *********"
+                f"{minimal_wrapper}"
             ) from e
         except (OSError, IOError) as e:
             logger.error(
@@ -871,7 +1184,7 @@ int main() {{
 
         return Path(exe_path)
 
-    def decompile_exebench_function(self, binary_path) -> Dict[str, Dict[str, Any]]:
+    def decompile_exebench_function(self, binary_path, decompile_timeout=DEFAULT_DECOMPILE_TIMEOUT) -> Dict[str, Dict[str, Any]]:
         """Decompile an executable and extract the source code.
 
         This method uses the GhidraFunctionCPPExporter to decompile a binary executable into C code.
@@ -914,9 +1227,9 @@ int main() {{
             # Run the exporter with the environment variables
             try:
                 if logger.isEnabledFor(logging.DEBUG):
-                    result = subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True)
+                    result = subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True, timeout=decompile_timeout)
                 else:
-                    result = subprocess.run(cmd, shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+                    result = subprocess.run(cmd, shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=decompile_timeout)
                 
                 # Only display the output if debug logging is enabled
                 if logger.isEnabledFor(logging.DEBUG):
@@ -925,6 +1238,8 @@ int main() {{
                     if result.stderr:
                         logger.debug(f"GhidraFunctionCPPExporter stderr:\n{result.stderr}")
                         
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Decompilation timed out after {decompile_timeout} seconds for function '{self.func_name}' (binary: {binary_path})")
             except subprocess.CalledProcessError as e:
                 logger.error(
                     f"GhidraFunctionCPPExporter failed to decompile binary '{binary_path}' for function '{self.func_name}': "
@@ -1024,7 +1339,10 @@ int main() {{
                 raise ValueError("func_def must be provided for decompiled compilation")
             tc_cache = self._decompiled_tc_cache
 
-        results = {}
+        results = {
+        }
+        compilation_time = 0
+        run_time = 0
 
         # Process each data type
         for dt in data_type if data_type != "both" else ["synthetic", "real"]:
@@ -1047,6 +1365,7 @@ int main() {{
 
             # Compile the executable using the existing _compile method
             # We're compiling just one data type at a time
+            start_compile_time = time.perf_counter()
             executables = self._compile(
                 data_type=dt,
                 compiler_flags=compiler_flags,
@@ -1054,6 +1373,9 @@ int main() {{
                 is_reference=is_reference,
                 func_def=func_def,
             )
+            end_compile_time = time.perf_counter()
+            _compilation_time = end_compile_time - start_compile_time
+            compilation_time += _compilation_time
 
             if dt not in executables:
                 continue
@@ -1063,7 +1385,11 @@ int main() {{
 
             # Run the test case
             test_case = data_dict["io_pairs"]["input"][test_case_idx]
+            start_run_time = time.perf_counter()
             output = self._run_test_case(executables[dt], test_case)
+            end_run_time = time.perf_counter()
+            _run_time = end_run_time - start_run_time
+            run_time += _run_time
 
             # Add to output cache
             if is_reference:
@@ -1085,7 +1411,11 @@ int main() {{
 
             results[dt] = output
 
-        return results
+        return {
+            "results": results,
+            "compilation_time": compilation_time,
+            "run_time": run_time,
+        }
 
     def _get_outputs(
         self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None
@@ -1102,9 +1432,10 @@ int main() {{
         Returns:
             Dictionary mapping data type to list of outputs
         """
-        results = {}
-
-        # import pdb; pdb.set_trace()
+        results = {
+            "compilation_time": 0,
+            "run_time": 0,
+        }
 
         # Determine which test cases to run for each data type
         data_types = [data_type] if data_type != "both" else ["synthetic", "real"]
@@ -1126,19 +1457,25 @@ int main() {{
                 indices = [test_case_idx]
 
             # Run each test case
-            dt_results = []
+            dt_results = {}
             for idx in indices:
-                output = self._compile_and_run_single_test_case(
+                output_data = self._compile_and_run_single_test_case(
                     is_reference=is_reference,
                     data_type=[dt],
                     test_case_idx=idx,
                     func_def=func_def,
                     compiler_flags=compiler_flags,
                 )
+                output = output_data["results"]
+                compilation_time = output_data["compilation_time"]
+                run_time = output_data["run_time"]
+                
+                results["compilation_time"] += compilation_time
+                results["run_time"] += run_time
                 if dt in output:
-                    dt_results.append(output[dt])
+                    dt_results[idx] = output[dt]
 
-            if dt_results:
+            if dt_results != {}:
                 results[dt] = dt_results
 
         return results
@@ -1185,7 +1522,7 @@ int main() {{
             compiler_flags=compiler_flags,
         )
 
-    def _run_test_case(self, executable, test_case) -> Any:
+    def _run_test_case(self, executable, test_case, run_timeout=DEFAULT_RUN_TIMEOUT) -> Any:
         """Run a single test case.
 
         Args:
@@ -1211,19 +1548,39 @@ int main() {{
         try:
             # Run the executable
             cmd = f"{executable} {input_path} {output_path}"
-            subprocess.run(
-                cmd,
-                shell=True,
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            try:
+                subprocess.run(
+                    cmd,
+                    shell=True,
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=run_timeout,
+                )
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Test case execution timed out after {run_timeout} seconds for function '{self.func_name}'")
 
             # Read the output
             with open(output_path, "r") as f:
                 output = json.load(f)
 
             return output
+        except Exception as e:
+            # Get test case content for logging
+            test_case_str = json.dumps(test_case, indent=2)
+
+            logger.error(
+                f"Error running test case for '{self.func_name}': "
+                f"Command '{cmd}' returned {type(e).__name__}: {e}. "
+                f"stderr: {getattr(e, 'stderr', b'').decode('utf-8') if hasattr(e, 'stderr') else 'None'} "
+                f"stdout: {getattr(e, 'stdout', b'').decode('utf-8') if hasattr(e, 'stdout') else 'None'} "
+                f"(executable={executable}, input_path={input_path}, output_path={output_path})\n"
+            )
+            raise RuntimeError(
+                f"reference_output_error:\n"
+                f"Command '{cmd}' returned {type(e).__name__}: {e}\n"
+                f"stderr: {getattr(e, 'stderr', b'').decode('utf-8') if hasattr(e, 'stderr') else 'None'}\n"
+            ) from e
         finally:
             # Clean up temporary files
             if os.path.exists(input_path):
@@ -1514,6 +1871,7 @@ int main() {{
         func_def=None,
         compiler_flags=None,
         executable=None,
+        disassemble_timeout=DEFAULT_DISASSEMBLE_TIMEOUT,
     ) -> str:
         """Get disassembly for the main function.
 
@@ -1524,6 +1882,7 @@ int main() {{
             func_def: Function definition (required if is_reference=False)
             compiler_flags: Optional compiler flags
             executable: Optional path to executable (overrides other parameters)
+            disassemble_timeout: Timeout for disassembly operation
 
         Returns:
             Disassembly string
@@ -1537,23 +1896,28 @@ int main() {{
                 compiler_flags=compiler_flags,
             )
 
-        return self._get_disassembly_funcname(executable, self.func_name)
+        return self._get_disassembly_funcname(executable, self.func_name, disassemble_timeout)
 
-    def _get_disassembly_funcname(self, executable, func_name) -> str:
+    def _get_disassembly_funcname(self, executable, func_name, disassemble_timeout=DEFAULT_DISASSEMBLE_TIMEOUT) -> str:
         """Get disassembly for a specific function.
 
         Args:
             executable: Path to executable
             func_name: Name of function to disassemble
+            disassemble_timeout: Timeout for disassembly operation
 
         Returns:
             Disassembly string
         """
         cmd = f"objdump --disassemble={func_name} {executable}"
-        process = subprocess.Popen(
-            cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
-        stdout, stderr = process.communicate()
+        try:
+            process = subprocess.Popen(
+                cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            stdout, stderr = process.communicate(timeout=disassemble_timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise TimeoutError(f"Disassembly timed out after {disassemble_timeout} seconds for function '{func_name}'")
 
         if process.returncode != 0:
             raise RuntimeError(
@@ -1570,6 +1934,7 @@ int main() {{
         func_def=None,
         compiler_flags=None,
         executable=None,
+        disassemble_timeout=DEFAULT_DISASSEMBLE_TIMEOUT,
     ) -> str:
         """Get complete disassembly.
 
@@ -1580,6 +1945,7 @@ int main() {{
             func_def: Function definition (required if is_reference=False)
             compiler_flags: Optional compiler flags
             executable: Optional path to executable (overrides other parameters)
+            disassemble_timeout: Timeout for disassembly operation
 
         Returns:
             Disassembly string
@@ -1605,10 +1971,14 @@ int main() {{
             )
 
         cmd = f"objdump -d {executable}"
-        process = subprocess.Popen(
-            cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
-        stdout, stderr = process.communicate()
+        try:
+            process = subprocess.Popen(
+                cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            stdout, stderr = process.communicate(timeout=disassemble_timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise TimeoutError(f"Full disassembly timed out after {disassemble_timeout} seconds for executable '{executable}'")
 
         if process.returncode != 0:
             raise RuntimeError(

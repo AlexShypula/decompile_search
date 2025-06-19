@@ -348,9 +348,9 @@ Disassembly of section .fini:"""
         # Get disassembly with -O0 (baseline)
         dis_O0 = evaluator.get_disassembly(data_type='real', is_reference=True, compiler_flags="-O0 -fno-inline", test_case_idx=0)
         # Get disassembly with -O2
-        dis_O2 = evaluator.get_disassembly(data_type='real', is_reference=True, compiler_flags="-O2 -fno-inline", test_case_idx=0)
+        dis_O2 = evaluator.get_disassembly(data_type='real', is_reference=True, compiler_flags="-O2 -fno-inline -fkeep-static-functions", test_case_idx=0)
         # Get disassembly with -O3
-        dis_O3 = evaluator.get_disassembly(data_type='real', is_reference=True, compiler_flags="-O3 -fno-inline", test_case_idx=0)
+        dis_O3 = evaluator.get_disassembly(data_type='real', is_reference=True, compiler_flags="-O3 -fno-inline -fkeep-static-functions", test_case_idx=0)
         
         
         print("\n--- Disassembly with -O0 (Real Data) ---")
