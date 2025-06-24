@@ -13,6 +13,8 @@ import glob
 import shutil
 import time
 import pytest
+from utils.c_code_dist import calculate_normalized_edit_distance_c
+from utils.asm_dist import calculate_normalized_edit_distance_asm
 
 # Constants for include paths (mirroring notebook setup)
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
@@ -1604,9 +1606,14 @@ int main() {{
                 os.remove(input_path)
             if os.path.exists(output_path):
                 os.remove(output_path)
+                
+                
+    def _compare_single_output(self, reference_output, decompiled_output):
+        """Compare a single output between reference and decompiled implementations."""
+        return diff_io(reference_output, decompiled_output)
 
-    def compare_outputs(
-        self, reference_outputs, decompiled_outputs
+    def _compare_outputs_io(
+        self, reference_output_dict, decompiled_output_dict, subset_keys=None
     ) -> Tuple[bool, float, Dict]:
         """Compare outputs between reference and decompiled implementations.
 
@@ -1617,226 +1624,331 @@ int main() {{
         Returns:
             Tuple of (success, percentage, comparison_data)
         """
-        if len(reference_outputs) != len(decompiled_outputs):
+        if subset_keys is not None:
+            if not (all(k in reference_output_dict for k in subset_keys) 
+                    and all(k in decompiled_output_dict for k in subset_keys)):
+                raise ValueError(f"Subset keys {subset_keys} not found in reference or decompiled outputs")
+            reference_output_dict = {k: v for k, v in reference_output_dict.items() if k in subset_keys}
+            decompiled_output_dict = {k: v for k, v in decompiled_output_dict.items() if k in subset_keys}
+            if len(reference_output_dict) != len(decompiled_output_dict):
+                raise ValueError(f"Subset keys {subset_keys} not found in reference or decompiled outputs")
+            
+        if len(reference_output_dict) != len(decompiled_output_dict):
             return (
                 False,
                 0.0,
                 {
                     "error": "Mismatched number of outputs",
-                    "reference_count": len(reference_outputs),
-                    "decompiled_count": len(decompiled_outputs),
+                    "comparisons": [],
+                    "correct": 0,
+                    "incorrect": len(reference_output_dict),
+                    "total": len(reference_output_dict),
                 },
             )
-
+            
         # Compare each output
         correct = 0
+        incorrect = 0
         comparison_data = []
 
-        for i, (ref, dec) in enumerate(zip(reference_outputs, decompiled_outputs)):
-            is_equal = diff_io(ref, dec)
+        for k, ref_output in reference_output_dict.items():
+            dec_output = decompiled_output_dict[k]
+            is_equal = self._compare_single_output(ref_output, dec_output)
             comparison_data.append(
                 {
-                    "test_case_idx": i,
+                    "key": k,
                     "match": is_equal,
-                    "reference": ref,
-                    "decompiled": dec,
+                    "reference": ref_output,
+                    "decompiled": dec_output,
                 }
             )
-
             if is_equal:
                 correct += 1
+            else:
+                incorrect += 1
 
         # Calculate percentage
-        percentage = correct / len(reference_outputs) * 100.0
+        percentage = correct / len(reference_output_dict) * 100.0
 
         # Overall success
-        success = correct == len(reference_outputs)
+        all_correct = (incorrect == 0)
 
         return (
-            success,
+            all_correct,
             percentage,
             {
+                "error": "NA", 
                 "comparisons": comparison_data,
                 "correct": correct,
-                "total": len(reference_outputs),
+                "incorrect": incorrect,
+                "total": len(reference_output_dict),
             },
         )
-
-    def evaluate_functional_correctness(
-        self, decompiled_func, data_type="both", compiler_flags=None
-    ) -> Dict[str, Any]:
-        """Evaluate functional correctness of decompiled function against reference implementation.
-
-        This method provides a comprehensive assessment of the decompiled function's correctness
-        by running it against all available test cases and comparing outputs with the reference
-        implementation. It also calculates success rates and provides detailed comparison data.
-
+        
+        
+    def compare_outputs(self, reference_output, decompiled_output, data_type="both", subset_keys=None):
+        """Compare outputs between reference and decompiled implementations.
+        
         Args:
-            decompiled_func: Decompiled function definition (C code)
-            data_type: 'synthetic', 'real', or 'both' to evaluate different types of test cases
-            compiler_flags: Optional compiler flags to use during compilation
+            reference_output: Reference output, dict of "real": {"0": output, "1": output, ...}, "synthetic": {"0": output, "1": output, ...}
+            decompiled_output: Decompiled output, dict of "real": {"0": output, "1": output, ...}, "synthetic": {"0": output, "1": output, ...}
+            data_type: 'synthetic', 'real', or 'both'
+            subset_keys: Optional list of keys to compare
 
-        Returns:
-            Dictionary with evaluation results where each key is a data type and values contain:
-                - 'success': Boolean indicating if all test cases passed
-                - 'percentage': Percentage of test cases that passed
-                - 'comparison_data': Detailed comparison with test case results
-
-            If both synthetic and real test cases are evaluated, a 'combined' key is included
-            with the overall success rate and percentage.
         """
-        results = {}
-
-        # Use evaluate_all_test_cases to run all tests
-        test_results = self.evaluate_all_test_cases(
-            decompiled_func, data_type, compiler_flags
-        )
-
-        # Process results for each data type
-        for data_type_key, type_results in test_results.items():
-            # Calculate success metrics
-            total_tests = len(type_results)
-            correct_tests = sum(1 for _, is_equal in type_results if is_equal)
-
-            # Calculate percentage
-            percentage = (
-                (correct_tests / total_tests * 100.0) if total_tests > 0 else 0.0
-            )
-
-            # Overall success
-            success = correct_tests == total_tests
-
-            # Create detailed comparison data
-            comparison_data = {
-                "comparisons": [
-                    {"test_case_idx": idx, "match": is_equal}
-                    for idx, is_equal in type_results
-                ],
-                "correct": correct_tests,
-                "total": total_tests,
-            }
-
-            results[data_type_key] = {
-                "success": success,
-                "percentage": percentage,
-                "comparison_data": comparison_data,
-            }
-
-        # Combined result if both are available
-        if "synthetic" in results and "real" in results:
-            synthetic_percentage = results["synthetic"]["percentage"]
-            real_percentage = results["real"]["percentage"]
-
-            # Simple average for now, could be weighted
-            combined_percentage = (synthetic_percentage + real_percentage) / 2.0
-
-            results["combined"] = {
-                "success": results["synthetic"]["success"]
-                and results["real"]["success"],
-                "percentage": combined_percentage,
-            }
-
-        return results
-
-    def evaluate_specific_test_cases(
-        self, decompiled_func, test_case_indices, data_type="both", compiler_flags=None
-    ) -> Dict[str, List[Tuple[int, bool]]]:
-        """Run specific test cases and return results for each.
-
+        if data_type == "both":
+            data_types = ["synthetic", "real"]
+        else:
+            data_types = [data_type]
+            
+        n_correct = 0
+        n_incorrect = 0
+        n_total = 0
+        comparison_data = {}
+        for data_type in data_types:
+            if data_type not in reference_output or data_type not in decompiled_output:
+                continue
+            correct, percentage, comparison_data = self._compare_outputs_io(reference_output[data_type], decompiled_output[data_type], subset_keys)
+            incorrect = comparison_data["incorrect"]
+            total = comparison_data["total"]
+            n_correct += correct
+            n_incorrect += incorrect
+            n_total += total
+            comparison_data[data_type] = comparison_data["comparisons"]
+            
+        assert n_correct + n_incorrect == n_total, "n_correct + n_incorrect != n_total"
+        
+        percentage = n_correct / n_total * 100.0
+        
+        return (n_correct == n_total, percentage, {
+            "correct": n_correct,
+            "incorrect": n_incorrect,
+            "total": n_total,
+            "percentage": percentage,
+            "comparison_data": comparison_data,
+        })
+        
+        
+    def _evaluate(self, decompiled_func, decompiled_func_asm, reference_func, reference_func_asm, reference_output, decompiled_output, data_type="both", subset_keys=None):
+        """Evaluate decompiled function against reference implementation.
+        
         Args:
             decompiled_func: Decompiled function definition
-            test_case_indices: List of test case indices to run
+            reference_output: Reference output
+            decompiled_output: Decompiled output    
             data_type: 'synthetic', 'real', or 'both'
-            compiler_flags: Optional compiler flags
-
-        Returns:
-            Dictionary mapping data type to list of (index, result) tuples
+            subset_keys: Optional list of keys to compare
+        
         """
-        results = {}
-
-        for data_type_key in (
-            data_type if data_type != "both" else ["synthetic", "real"]
-        ):
-            if data_type_key not in self.get_available_data_types():
-                continue
-
-            test_results = []
-
-            for idx in test_case_indices:
-                # Get reference output for this test case
-                ref_outputs = self.get_reference_outputs(
-                    data_type=data_type_key,
-                    test_case_idx=idx,
-                    compiler_flags=compiler_flags,
-                )
-
-                # Get decompiled output for this test case
-                dec_outputs = self.get_decompiled_outputs(
-                    decompiled_func,
-                    data_type=data_type_key,
-                    test_case_idx=idx,
-                    compiler_flags=compiler_flags,
-                    compile_timeout=DEFAULT_COMPILE_TIMEOUT,
-                    run_timeout=DEFAULT_RUN_TIMEOUT,
-                )
-
-                # Compare outputs
-                is_equal = diff_io(
-                    ref_outputs[data_type_key][
-                        0
-                    ],  # First (only) output for this test case
-                    dec_outputs[data_type_key][
-                        0
-                    ],  # First (only) output for this test case
-                )
-
-                test_results.append((idx, is_equal))
-
-            results[data_type_key] = test_results
-
-        return results
-
-    def evaluate_all_test_cases(
-        self, decompiled_func, data_type="both", compiler_flags=None
-    ) -> Dict[str, List[Tuple[int, bool]]]:
-        """Run all test cases and return results for each.
-
+        
+        io_correct, io_percentage, io_comparison_data = self.compare_outputs(reference_output, decompiled_output, data_type, subset_keys)
+        c_dist = calculate_normalized_edit_distance_c(decompiled_func, reference_func)
+        asm_dist = calculate_normalized_edit_distance_asm(decompiled_func_asm, reference_func_asm)
+        
+        return {
+            "io_correct": io_correct,
+            "io_percentage": io_percentage,
+            "io_comparison_data": io_comparison_data,
+            "c_dist": c_dist,
+            "asm_dist": asm_dist,
+        }
+        
+    def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, optimize_level="O0", compiler_flags="", data_type="both", subset_keys=None):
+        """Evaluate decompiled function against reference implementation.
+        
         Args:
             decompiled_func: Decompiled function definition
+            optimize_level: Optimization level to use for compilation
             data_type: 'synthetic', 'real', or 'both'
-            compiler_flags: Optional compiler flags
-
-        Returns:
-            Dictionary mapping data type to list of (index, result) tuples
         """
-        results = {}
+        
+        if reference_output is None:
+            reference_output = self.get_reference_outputs(data_type=data_type, subset_keys=subset_keys)
+        if reference_asm is None:
+            reference_asm = self.get_disassembly(data_type=data_type, subset_keys=subset_keys, compiler_flags=f"{optimize_level} {compiler_flags}")
+            
+        decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, subset_keys=subset_keys, compiler_flags=f"{optimize_level} {compiler_flags}")
+        decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
+        
+        return self._evaluate(decompiled_func, decompiled_asm, self.func_def, reference_asm, reference_output, decompiled_output, data_type, subset_keys)
+    
+    
 
-        for data_type_key in (
-            data_type if data_type != "both" else ["synthetic", "real"]
-        ):
-            if data_type_key not in self.get_available_data_types():
-                continue
+    # def evaluate_functional_correctness(
+    #     self, decompiled_func, data_type="both", compiler_flags=None
+    # ) -> Dict[str, Any]:
+    #     """Evaluate functional correctness of decompiled function against reference implementation.
 
-            # Get all test cases for this data type
-            if data_type_key == "synthetic":
-                test_cases = self.synthetic["io_pairs"]["input"]
-            else:  # real
-                test_cases = self.real["io_pairs"]["input"]
+    #     This method provides a comprehensive assessment of the decompiled function's correctness
+    #     by running it against all available test cases and comparing outputs with the reference
+    #     implementation. It also calculates success rates and provides detailed comparison data.
 
-            # Create a list of all test case indices
-            test_case_indices = list(range(len(test_cases)))
+    #     Args:
+    #         decompiled_func: Decompiled function definition (C code)
+    #         data_type: 'synthetic', 'real', or 'both' to evaluate different types of test cases
+    #         compiler_flags: Optional compiler flags to use during compilation
 
-            # Use evaluate_specific_test_cases to run all test cases
-            test_results = self.evaluate_specific_test_cases(
-                decompiled_func,
-                test_case_indices,
-                data_type=data_type_key,
-                compiler_flags=compiler_flags,
-            )
+    #     Returns:
+    #         Dictionary with evaluation results where each key is a data type and values contain:
+    #             - 'success': Boolean indicating if all test cases passed
+    #             - 'percentage': Percentage of test cases that passed
+    #             - 'comparison_data': Detailed comparison with test case results
 
-            results[data_type_key] = test_results[data_type_key]
+    #         If both synthetic and real test cases are evaluated, a 'combined' key is included
+    #         with the overall success rate and percentage.
+    #     """
+    #     results = {}
 
-        return results
+    #     # Use evaluate_all_test_cases to run all tests
+    #     test_results = self.evaluate_all_test_cases(
+    #         decompiled_func, data_type, compiler_flags
+    #     )
+
+    #     # Process results for each data type
+    #     for data_type_key, type_results in test_results.items():
+    #         # Calculate success metrics
+    #         total_tests = len(type_results)
+    #         correct_tests = sum(1 for _, is_equal in type_results if is_equal)
+
+    #         # Calculate percentage
+    #         percentage = (
+    #             (correct_tests / total_tests * 100.0) if total_tests > 0 else 0.0
+    #         )
+
+    #         # Overall success
+    #         success = correct_tests == total_tests
+
+    #         # Create detailed comparison data
+    #         comparison_data = {
+    #             "comparisons": [
+    #                 {"test_case_idx": idx, "match": is_equal}
+    #                 for idx, is_equal in type_results
+    #             ],
+    #             "correct": correct_tests,
+    #             "total": total_tests,
+    #         }
+
+    #         results[data_type_key] = {
+    #             "success": success,
+    #             "percentage": percentage,
+    #             "comparison_data": comparison_data,
+    #         }
+
+    #     # Combined result if both are available
+    #     if "synthetic" in results and "real" in results:
+    #         synthetic_percentage = results["synthetic"]["percentage"]
+    #         real_percentage = results["real"]["percentage"]
+
+    #         # Simple average for now, could be weighted
+    #         combined_percentage = (synthetic_percentage + real_percentage) / 2.0
+
+    #         results["combined"] = {
+    #             "success": results["synthetic"]["success"]
+    #             and results["real"]["success"],
+    #             "percentage": combined_percentage,
+    #         }
+
+    #     return results
+
+    # def evaluate_specific_test_cases(
+    #     self, decompiled_func, test_case_indices, data_type="both", compiler_flags=None
+    # ) -> Dict[str, List[Tuple[int, bool]]]:
+    #     """Run specific test cases and return results for each.
+
+    #     Args:
+    #         decompiled_func: Decompiled function definition
+    #         test_case_indices: List of test case indices to run
+    #         data_type: 'synthetic', 'real', or 'both'
+    #         compiler_flags: Optional compiler flags
+
+    #     Returns:
+    #         Dictionary mapping data type to list of (index, result) tuples
+    #     """
+    #     results = {}
+
+    #     for data_type_key in (
+    #         data_type if data_type != "both" else ["synthetic", "real"]
+    #     ):
+    #         if data_type_key not in self.get_available_data_types():
+    #             continue
+
+    #         test_results = []
+
+    #         for idx in test_case_indices:
+    #             # Get reference output for this test case
+    #             ref_outputs = self.get_reference_outputs(
+    #                 data_type=data_type_key,
+    #                 test_case_idx=idx,
+    #                 compiler_flags=compiler_flags,
+    #             )
+
+    #             # Get decompiled output for this test case
+    #             dec_outputs = self.get_decompiled_outputs(
+    #                 decompiled_func,
+    #                 data_type=data_type_key,
+    #                 test_case_idx=idx,
+    #                 compiler_flags=compiler_flags,
+    #                 compile_timeout=DEFAULT_COMPILE_TIMEOUT,
+    #                 run_timeout=DEFAULT_RUN_TIMEOUT,
+    #             )
+
+    #             # Compare outputs
+    #             is_equal = diff_io(
+    #                 ref_outputs[data_type_key][
+    #                     0
+    #                 ],  # First (only) output for this test case
+    #                 dec_outputs[data_type_key][
+    #                     0
+    #                 ],  # First (only) output for this test case
+    #             )
+
+    #             test_results.append((idx, is_equal))
+
+    #         results[data_type_key] = test_results
+
+    #     return results
+
+    # def evaluate_all_test_cases(
+    #     self, decompiled_func, data_type="both", compiler_flags=None
+    # ) -> Dict[str, List[Tuple[int, bool]]]:
+    #     """Run all test cases and return results for each.
+
+    #     Args:
+    #         decompiled_func: Decompiled function definition
+    #         data_type: 'synthetic', 'real', or 'both'
+    #         compiler_flags: Optional compiler flags
+
+    #     Returns:
+    #         Dictionary mapping data type to list of (index, result) tuples
+    #     """
+    #     results = {}
+
+    #     for data_type_key in (
+    #         data_type if data_type != "both" else ["synthetic", "real"]
+    #     ):
+    #         if data_type_key not in self.get_available_data_types():
+    #             continue
+
+    #         # Get all test cases for this data type
+    #         if data_type_key == "synthetic":
+    #             test_cases = self.synthetic["io_pairs"]["input"]
+    #         else:  # real
+    #             test_cases = self.real["io_pairs"]["input"]
+
+    #         # Create a list of all test case indices
+    #         test_case_indices = list(range(len(test_cases)))
+
+    #         # Use evaluate_specific_test_cases to run all test cases
+    #         test_results = self.evaluate_specific_test_cases(
+    #             decompiled_func,
+    #             test_case_indices,
+    #             data_type=data_type_key,
+    #             compiler_flags=compiler_flags,
+    #         )
+
+    #         results[data_type_key] = test_results[data_type_key]
+
+    #     return results
 
     def _get_executable(
         self,
