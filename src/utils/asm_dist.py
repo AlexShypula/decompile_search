@@ -76,36 +76,6 @@ def remove_comments(text):
             
     return '\n'.join(cleaned_lines)
 
-# def normalize_numbers(text, target_format='hex'):
-#     """Normalize all numeric formats in assembly"""
-    
-#     if target_format == 'hex':
-#         # Convert decimal to hex, but leave existing hex alone
-#         def decimal_to_hex(match):
-#             prefix = match.group(1) or ''
-#             sign = match.group(2) or ''
-#             num = int(match.group(3))
-#             suffix = match.group(4) or ''
-#             return f"{prefix}{sign}0x{num:x}{suffix}"
-            
-#         # Match decimal numbers only (not preceded by 0x)
-#         result = re.sub(r'(\$?)(-?)(?<!0x)(\d+)(\(%[er][a-z0-9]+\))', decimal_to_hex, text, flags=re.IGNORECASE)
-#         result = re.sub(r'(\$)(-?)(?<!0x)(\d+)(?!\()', decimal_to_hex, result, flags=re.IGNORECASE)
-        
-#     else:  # decimal
-#         # Convert hex to decimal, but leave existing decimal alone
-#         def hex_to_decimal(match):
-#             prefix = match.group(1) or ''
-#             sign = match.group(2) or ''
-#             num = int(match.group(3), 16)
-#             suffix = match.group(4) or ''
-#             return f"{prefix}{sign}{num}{suffix}"
-            
-#         # Match hex numbers only
-#         result = re.sub(r'(\$?)(-?)0x([0-9a-f]+)(\(%[er][a-z0-9]+\))', hex_to_decimal, text, flags=re.IGNORECASE)
-#         result = re.sub(r'(\$)(-?)0x([0-9a-f]+)(?!\()', hex_to_decimal, result, flags=re.IGNORECASE)
-    
-#     return result
 
 def normalize_whitespace(text):
     """Normalize whitespace and instruction formatting"""
