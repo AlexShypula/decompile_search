@@ -19,7 +19,7 @@ _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
 _SYNTH_LIBS_PATH = "/workspaces/decompile_search/data/exebench/exebench/"
 
 # Default timeout values (in seconds)
-DEFAULT_COMPILE_TIMEOUT = 120  # 2 minutes for compilation
+DEFAULT_COMPILE_TIMEOUT = 30  # 30 seconds for compilation
 DEFAULT_RUN_TIMEOUT = 30       # 30 seconds for test execution
 DEFAULT_DECOMPILE_TIMEOUT = 300 # 5 minutes for decompilation (Ghidra can be slow)
 DEFAULT_DISASSEMBLE_TIMEOUT = 30 # 30 seconds for disassembly
@@ -582,7 +582,7 @@ class ExebenchEvaluator:
         )
 
     def compile_decompiled(
-        self, decompiled_func, data_type="both", compiler_flags=None, dummy_func_idx=0
+        self, decompiled_func, data_type="both", compiler_flags=None, dummy_func_idx=0, compile_timeout=DEFAULT_COMPILE_TIMEOUT
     ) -> Dict[str, Path]:
         """Compile decompiled implementation.
 
@@ -596,6 +596,7 @@ class ExebenchEvaluator:
             data_type: 'synthetic', 'real', or 'both'
             compiler_flags: Optional compiler flags
             dummy_func_idx: Index of dummy function to use (default: 0)
+            compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
 
         Returns:
             Dictionary mapping data type to executable path
@@ -638,6 +639,7 @@ class ExebenchEvaluator:
                     is_synthetic=is_synthetic,
                     dummy_func_idx=dummy_func_idx,
                     compiler_flags=compiler_flags,
+                    compile_timeout=compile_timeout,
                 )
                 
                 # Add to cache
@@ -1314,7 +1316,7 @@ int main() {{
         )
 
     def _compile_and_run_single_test_case(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT
     ) -> Dict[str, Any]:
         """Compile with the right dummy function and run a single test case.
 
@@ -1324,6 +1326,8 @@ int main() {{
             test_case_idx: Index of test case to run (also used as dummy_func_idx)
             func_def: Function definition (None for reference, required for decompiled)
             compiler_flags: Optional compiler flags
+            compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
+            run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
 
         Returns:
             Dictionary mapping data type to output for this test case
@@ -1372,6 +1376,7 @@ int main() {{
                 dummy_func_idx=test_case_idx,  # Use test_case_idx as dummy_func_idx
                 is_reference=is_reference,
                 func_def=func_def,
+                compile_timeout=compile_timeout,
             )
             end_compile_time = time.perf_counter()
             _compilation_time = end_compile_time - start_compile_time
@@ -1386,7 +1391,7 @@ int main() {{
             # Run the test case
             test_case = data_dict["io_pairs"]["input"][test_case_idx]
             start_run_time = time.perf_counter()
-            output = self._run_test_case(executables[dt], test_case)
+            output = self._run_test_case(executables[dt], test_case, run_timeout)
             end_run_time = time.perf_counter()
             _run_time = end_run_time - start_run_time
             run_time += _run_time
@@ -1418,7 +1423,7 @@ int main() {{
         }
 
     def _get_outputs(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT
     ) -> Dict[str, List[Any]]:
         """Get outputs for test cases.
 
@@ -1428,6 +1433,8 @@ int main() {{
             test_case_idx: Index, list of indices, or None (for all) of test cases to run
             func_def: Function definition (None for reference, required for decompiled)
             compiler_flags: Optional compiler flags
+            compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
+            run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
 
         Returns:
             Dictionary mapping data type to list of outputs
@@ -1465,6 +1472,8 @@ int main() {{
                     test_case_idx=idx,
                     func_def=func_def,
                     compiler_flags=compiler_flags,
+                    compile_timeout=compile_timeout,
+                    run_timeout=run_timeout,
                 )
                 output = output_data["results"]
                 compilation_time = output_data["compilation_time"]
@@ -1481,7 +1490,7 @@ int main() {{
         return results
 
     def get_reference_outputs(
-        self, data_type="both", test_case_idx=None, compiler_flags=None
+        self, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT
     ) -> Dict[str, Any]:
         """Get outputs from reference implementation.
 
@@ -1489,6 +1498,8 @@ int main() {{
             data_type: 'synthetic', 'real', or 'both'
             test_case_idx: Optional index of test case to run (None for all)
             compiler_flags: Optional compiler flags
+            compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
+            run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
 
         Returns:
             Dictionary mapping data type to outputs
@@ -1498,10 +1509,12 @@ int main() {{
             data_type=data_type,
             test_case_idx=test_case_idx,
             compiler_flags=compiler_flags,
+            compile_timeout=compile_timeout,
+            run_timeout=run_timeout,
         )
 
     def get_decompiled_outputs(
-        self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None
+        self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT
     ) -> Dict[str, Any]:
         """Get outputs from decompiled implementation.
 
@@ -1510,6 +1523,8 @@ int main() {{
             data_type: 'synthetic', 'real', or 'both'
             test_case_idx: Optional index of test case to run (None for all)
             compiler_flags: Optional compiler flags
+            compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
+            run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
 
         Returns:
             Dictionary mapping data type to outputs
@@ -1520,6 +1535,8 @@ int main() {{
             test_case_idx=test_case_idx,
             func_def=decompiled_func,
             compiler_flags=compiler_flags,
+            compile_timeout=compile_timeout,
+            run_timeout=run_timeout,
         )
 
     def _run_test_case(self, executable, test_case, run_timeout=DEFAULT_RUN_TIMEOUT) -> Any:
@@ -1759,6 +1776,8 @@ int main() {{
                     data_type=data_type_key,
                     test_case_idx=idx,
                     compiler_flags=compiler_flags,
+                    compile_timeout=DEFAULT_COMPILE_TIMEOUT,
+                    run_timeout=DEFAULT_RUN_TIMEOUT,
                 )
 
                 # Compare outputs
