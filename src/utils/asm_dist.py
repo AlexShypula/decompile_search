@@ -91,6 +91,43 @@ def normalize_whitespace(text):
     return '\n'.join(cleaned_lines)
 
 
+def normalize_instructions(text):
+    """Normalize instruction names and operand formatting"""
+    lines = text.split('\n')
+    normalized_lines = []
+    
+    for line in lines:
+        if not line.strip():
+            continue
+            
+        # Split into instruction and operands
+        parts = line.strip().split(None, 1)
+        if not parts:
+            continue
+            
+        instruction = parts[0]
+        operands = parts[1] if len(parts) > 1 else ""
+        
+        # Remove size suffixes from instructions (q, l, w, b)
+        # This normalizes both GCC assembly (pushq, movq, movl) and objdump disassembly (push, mov)
+        # to the same base instruction names (push, mov)
+        base_instruction = re.sub(r'([a-z]+)[qlwb]$', r'\1', instruction)
+        
+        # Normalize operand spacing: remove spaces around commas, add single space after commas
+        if operands:
+            # First remove all spaces around commas
+            operands = re.sub(r'\s*,\s*', ',', operands)
+            # Then add single space after commas  
+            operands = re.sub(r',', ', ', operands)
+        
+        if operands:
+            normalized_lines.append(f"{base_instruction} {operands}")
+        else:
+            normalized_lines.append(base_instruction)
+    
+    return '\n'.join(normalized_lines)
+
+
 def clean_hex_to_decimal(text):
     """Clean up hex to decimal"""
     lines = text.split('\n')
@@ -133,6 +170,7 @@ def canonicalize_assembly(asm_text, func_name=None):
     result = remove_comments(result)
     result = clean_hex_to_decimal(result)
     result = normalize_whitespace(result)
+    result = normalize_instructions(result)
     
     return result
 
