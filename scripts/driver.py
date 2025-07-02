@@ -12,6 +12,11 @@ from multiprocessing import Pool
 import pandas as pd
 from functools import partial
 import sys
+import threading
+import os
+import contextlib
+import joblib
+from tqdm import tqdm
 
 def setup_logging(debug=False, log_file=None):
     """Setup logging configuration based on debug flag"""
@@ -46,9 +51,7 @@ def setup_logging(debug=False, log_file=None):
     
     
 def process_single_row(row_data):
-    """Process a single row - this function will be used with multiprocessing"""
     row, idx = row_data
-    
     all_results = {
         "row_index": idx,
         "constructor_time": 0,
@@ -58,33 +61,26 @@ def process_single_row(row_data):
         "reference_output_compilation_time": 0,
         "reference_output_run_time": 0,
         "reference_output_total_time": 0,
-        # Success flags
         "constructor_success": False,
         "compile_for_decompile_success": False,
         "decompile_success": False,
         "disassembly_success": False,
         "reference_output_success": False,
-        # Error messages
         "constructor_error": None,
         "compile_for_decompile_error": None,
         "decompile_error": None,
         "disassembly_error": None,
         "reference_output_error": None,
-        # Keep track of function name for debugging
         "fname": row.get("fname", "unknown"),
-        # Initialize all result keys to None to ensure consistent schema
+        "func_signature": row.get("func_signature", None),
+        "processed_at": time.time(),
+        "overall_success": False,
         "decompile": None,
         "disassembly": None,
         "reference_output": None,
-        "func_def": row.get("func_def", None),
-        "func_signature": row.get("func_signature", None),
     }
-    all_results.update(row)
-    # Setup logging for this process
     logger = logging.getLogger(f"worker_{mp.current_process().name}")
-    
     try:
-        # Step 1: Constructor
         ee = None
         try:
             start_time = time.perf_counter()
@@ -96,9 +92,7 @@ def process_single_row(row_data):
         except Exception as e:
             all_results["constructor_error"] = str(e)
             logger.error(f"Constructor failed for {all_results['fname']}: {e}")
-            return all_results  # Can't continue without evaluator
-        
-        # Step 2: Compile for decompilation
+            return all_results
         binary_path = None
         try:
             start_time = time.perf_counter()
@@ -110,8 +104,6 @@ def process_single_row(row_data):
         except Exception as e:
             all_results["compile_for_decompile_error"] = str(e)
             logger.error(f"Compile for decompilation failed for {all_results['fname']}: {e}")
-        
-        # Step 3: Decompile the compiled binary
         if binary_path is not None:
             try:
                 start_time = time.perf_counter()
@@ -124,8 +116,6 @@ def process_single_row(row_data):
             except Exception as e:
                 all_results["decompile_error"] = str(e)
                 logger.error(f"Decompilation failed for {all_results['fname']}: {e}")
-        
-        # Step 4: Get disassembly
         if binary_path is not None:
             try:
                 start_time = time.perf_counter()
@@ -138,8 +128,6 @@ def process_single_row(row_data):
             except Exception as e:
                 all_results["disassembly_error"] = str(e)
                 logger.error(f"Disassembly failed for {all_results['fname']}: {e}")
-        
-        # Step 5: Get reference outputs
         try:
             start_time = time.perf_counter()
             reference_outputs = ee.get_reference_outputs(compiler_flags="-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe")
@@ -155,9 +143,14 @@ def process_single_row(row_data):
         except Exception as e:
             all_results["reference_output_error"] = str(e)
             logger.error(f"Reference outputs failed for {all_results['fname']}: {e}")
-        
+        all_results["overall_success"] = all([
+            all_results["constructor_success"],
+            all_results["compile_for_decompile_success"],
+            all_results["decompile_success"],
+            all_results["disassembly_success"],
+            all_results["reference_output_success"]
+        ])
         return all_results
-        
     except Exception as e:
         logger.error(f"Unexpected error processing row {idx}: {e}")
         logger.error(f"Traceback: {traceback.format_exc()}")
@@ -279,10 +272,6 @@ def analyze_and_print_results(results):
     return failed_cases, successful_cases
 
 
-import contextlib
-import joblib
-from tqdm import tqdm
-
 @contextlib.contextmanager
 def tqdm_joblib(tqdm_object):
     """Context manager to patch joblib to report into tqdm progress bar given as argument"""
@@ -322,6 +311,8 @@ def main():
                         help='Number of processes to use for multiprocessing (default: 1)')
     parser.add_argument('--csv-file',
                         help='Output file to save results as CSV (optional)')
+    parser.add_argument('--resume', action='store_true',
+                        help='Resume processing from existing results')
     
     args = parser.parse_args()
     
@@ -336,9 +327,18 @@ def main():
     n = args.num_samples
     output_prefix = args.output_prefix
     
-    output_file = f"{output_prefix}_all.json"
-    error_file = f"{output_prefix}_errors.json"
-    successful_file = f"{output_prefix}_successful.json"
+    if args.output_prefix:
+        jsonl_file = f"{args.output_prefix}.jsonl"
+        log_file = f"{args.output_prefix}.log"
+        csv_file = f"{args.output_prefix}.csv"
+        successful_file = f"{args.output_prefix}_successful.jsonl"
+        failed_file = f"{args.output_prefix}_failed.jsonl"
+    else:
+        jsonl_file = "results.jsonl"
+        log_file = "driver.log"
+        csv_file = "results.csv"
+        successful_file = "successful.jsonl"
+        failed_file = "failed.jsonl"
     
     # Load dataset
     dataset = load_dataset("jordiae/exebench", split=split, trust_remote_code=True)
@@ -357,82 +357,90 @@ def main():
     
     logger.info("Starting multiprocessing")
     
-    # Process with joblib and tqdm progress bar
-    # Use file=sys.stderr to avoid interfering with logging to stdout
-    with tqdm_joblib(tqdm(desc="Processing samples", total=len(data_to_process), file=sys.stderr)) as progress_bar:
-        results = Parallel(n_jobs=args.num_proc)(
-            delayed(process_single_row)(data) for data in data_to_process
-        )
-
-    # Analyze results and create summary
-    logger.info("Analyzing results...")
-    failed_cases, successful_cases = analyze_and_print_results(results)
+    # Remove any previous results file if not resuming
+    if not args.resume and os.path.exists(jsonl_file):
+        os.remove(jsonl_file)
     
-    # save the successful results to a json file
-    if successful_file:
-        logger.info(f"Saving {len(successful_cases)} successful results to {successful_file}")
-        with open(successful_file, 'w') as f:
-            json.dump(successful_cases, f, default=str)
-    
-    # Save results to JSON if output file is specified
-    if output_file:
-        logger.info(f"Saving {len(results)} results to {output_file}")
-        with open(output_file, 'w') as f:
-            json.dump(results, f, default=str)
+    if not data_to_process:
+        logger.info("All items already processed! Reading existing results...")
+    else:
+        logger.info(f"Processing {len(data_to_process)} items")
+        with tqdm_joblib(tqdm(total=len(data_to_process), desc="Processing samples", file=sys.stderr)) as pbar, \
+             open(jsonl_file, "a") as fout:
+            for result in Parallel(n_jobs=args.num_proc, prefer="processes")(delayed(process_single_row)(row) for row in data_to_process):
+                if result is not None:
+                    fout.write(json.dumps(result) + "\n")
+                # Extra flush for visibility
+                sys.stderr.flush()
+        print(f"\nProcessing completed!", file=sys.stderr)
 
-    # Save results to CSV if specified
-    if args.csv_file:
-        logger.info(f"Saving results to CSV: {args.csv_file}")
-        # Flatten the results for CSV (excluding complex nested data)
-        csv_data = []
-        for result in results:
-            csv_row = {
-                'row_index': result.get('row_index', -1),
-                'fname': result.get('fname', 'unknown'),
-                'constructor_success': result.get('constructor_success', False),
-                'compile_for_decompile_success': result.get('compile_for_decompile_success', False),
-                'decompile_success': result.get('decompile_success', False),
-                'disassembly_success': result.get('disassembly_success', False),
-                'reference_output_success': result.get('reference_output_success', False),
-                'constructor_time': result.get('constructor_time', 0),
-                'compile_for_decompile_time': result.get('compile_for_decompile_time', 0),
-                'decompile_time': result.get('decompile_time', 0),
-                'disassembly_time': result.get('disassembly_time', 0),
-                'reference_output_total_time': result.get('reference_output_total_time', 0),
-                'has_error': any(result.get(f'{step}_error') for step in ['constructor', 'compile_for_decompile', 'decompile', 'disassembly', 'reference_output']) or result.get('fatal_error'),
-                'all_steps_successful': all([
-                    result.get('constructor_success', False),
-                    result.get('compile_for_decompile_success', False),
-                    result.get('decompile_success', False),
-                    result.get('disassembly_success', False),
-                    result.get('reference_output_success', False)
-                ])
-            }
-            csv_data.append(csv_row)
+    # Post-processing: read results.jsonl line by line and write to successful/failed files
+    success_count = 0
+    fail_count = 0
+    with open(jsonl_file, "r") as fin, \
+         open(successful_file, "w") as fout_success, \
+         open(failed_file, "w") as fout_fail:
+        for line in fin:
+            if not line.strip():
+                continue
+            result = json.loads(line)
+            if result.get("overall_success", False):
+                fout_success.write(json.dumps(result) + "\n")
+                success_count += 1
+            else:
+                fout_fail.write(json.dumps(result) + "\n")
+                fail_count += 1
+    print(f"Total: {success_count + fail_count}")
+    print(f"Successful: {success_count}")
+    print(f"Failed: {fail_count}")
+    print(f"Success rate: {success_count / (success_count + fail_count) * 100:.2f}%")
+
+    # # Save results to CSV if specified
+    # if csv_file:
+    #     logger.info(f"Saving results to CSV: {csv_file}")
+    #     # Flatten the results for CSV (excluding complex nested data)
+    #     csv_data = []
+    #     for result in successful_cases:
+    #         csv_row = {
+    #             'row_index': result.get('row_index', -1),
+    #             'fname': result.get('fname', 'unknown'),
+    #             'constructor_success': result.get('constructor_success', False),
+    #             'compile_for_decompile_success': result.get('compile_for_decompile_success', False),
+    #             'decompile_success': result.get('decompile_success', False),
+    #             'disassembly_success': result.get('disassembly_success', False),
+    #             'reference_output_success': result.get('reference_output_success', False),
+    #             'constructor_time': result.get('constructor_time', 0),
+    #             'compile_for_decompile_time': result.get('compile_for_decompile_time', 0),
+    #             'decompile_time': result.get('decompile_time', 0),
+    #             'disassembly_time': result.get('disassembly_time', 0),
+    #             'reference_output_total_time': result.get('reference_output_total_time', 0),
+    #             'has_error': any(result.get(f'{step}_error') for step in ['constructor', 'compile_for_decompile', 'decompile', 'disassembly', 'reference_output']) or result.get('fatal_error'),
+    #             'all_steps_successful': all([
+    #                 result.get('constructor_success', False),
+    #                 result.get('compile_for_decompile_success', False),
+    #                 result.get('decompile_success', False),
+    #                 result.get('disassembly_success', False),
+    #                 result.get('reference_output_success', False)
+    #             ])
+    #         }
+    #         csv_data.append(csv_row)
         
-        df = pd.DataFrame(csv_data)
-        df.to_csv(args.csv_file, index=False)
+    #     df = pd.DataFrame(csv_data)
+    #     df.to_csv(csv_file, index=False)
+        
+    return None 
 
-    # Save failed cases to error file
-    if failed_cases:
-        logger.info(f"Saving {len(failed_cases)} failed cases to {error_file}")
-        if error_file:
-            logger.info(f"Saving {len(failed_cases)} failed cases to {error_file}")
-            with open(error_file, 'w') as f:
-                json.dump(failed_cases, f, indent=2, default=str)
-        else:
-            logger.warning(f"Found {len(failed_cases)} failed cases but no error file specified")
 
-    # Print sample results (first few)
-    logger.info("Sample results:")
-    for idx, r in enumerate(results[:3]):
-        print(f"\nRow {r.get('row_index', idx)} {r['fname']}:")
-        print(f"  All steps successful: {all([r.get('constructor_success', False), r.get('compile_for_decompile_success', False), r.get('decompile_success', False), r.get('disassembly_success', False), r.get('reference_output_success', False)])}")
-        if r.get('decompile'):
-            print(f"  Decompilation result: {type(r['decompile'])}")
+    # # Print sample results (first few)
+    # logger.info("Sample results:")
+    # for idx, r in enumerate(successful_cases[:3]):
+    #     print(f"\nRow {r.get('row_index', idx)} {r['fname']}:")
+    #     print(f"  All steps successful: {all([r.get('constructor_success', False), r.get('compile_for_decompile_success', False), r.get('decompile_success', False), r.get('disassembly_success', False), r.get('reference_output_success', False)])}")
+    #     if r.get('decompile'):
+    #         print(f"  Decompilation result: {type(r['decompile'])}")
 
-    logger.info("Driver completed successfully")
-    return results
+    # logger.info("Driver completed successfully")
+    # return successful_cases
 
 
 if __name__ == "__main__":
