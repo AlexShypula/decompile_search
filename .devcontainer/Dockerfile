@@ -27,6 +27,7 @@ RUN --mount=type=cache,target=/var/cache/apt \
     python3 \
     python3-pip \
     python3-dev \
+    clang-format \
     nano \
     jq \
     libxtst6 \

@@ -1,0 +1,316 @@
+import re
+import editdistance
+
+def extract_function(text, func_name):
+    """Extract only the assembly for the specified function"""
+    if not func_name:
+        return text
+        
+    # Pattern for GCC assembly output
+    gcc_pattern = rf'\.type\s+{re.escape(func_name)}\s*,.*?\.size\s+{re.escape(func_name)}'
+    gcc_match = re.search(gcc_pattern, text, re.DOTALL)
+    if gcc_match:
+        return gcc_match.group(0)
+        
+    # Pattern for objdump disassembly  
+    objdump_pattern = rf'[0-9a-f]+\s+<{re.escape(func_name)}>:(.*?)(?=\n[0-9a-f]+\s+<\w+>:|\nDisassembly|\Z)'
+    objdump_match = re.search(objdump_pattern, text, re.DOTALL)
+    if objdump_match:
+        # Include the function header
+        func_header = re.search(rf'[0-9a-f]+\s+<{re.escape(func_name)}>:', text)
+        if func_header:
+            return func_header.group(0) + '\n' + objdump_match.group(1)
+        return objdump_match.group(1)
+        
+    return text
+
+def remove_directives(text):
+    """Remove assembler directives and metadata"""
+    lines = text.split('\n')
+    cleaned_lines = []
+    
+    for line in lines:
+        stripped = line.strip()
+        
+        # Skip assembler directives
+        if (stripped.startswith('.') or 
+            stripped.startswith('#') or
+            stripped.endswith(':') and not '>' in stripped or
+            re.match(r'^\d+:', stripped) or
+            stripped.startswith('Disassembly') or
+            'file format' in stripped or
+            # ADD THIS: Skip objdump function headers like "0000000000001129 <StateIdle>:"
+            re.match(r'^[0-9a-f]+\s+<.*>:', stripped, re.IGNORECASE) or
+            stripped == ''):
+            continue
+            
+        cleaned_lines.append(line)
+        
+    return '\n'.join(cleaned_lines)
+
+def remove_addresses_and_bytes(text):
+    """Remove address prefixes and byte codes from objdump output"""
+    lines = text.split('\n')
+    cleaned_lines = []
+    
+    for line in lines:
+        # Remove objdump address and byte code prefixes
+        # Pattern: "1129: f3 0f 1e fa    endbr64" -> "endbr64"
+        cleaned = re.sub(r'^\s*[0-9a-f]+:\s*([0-9a-f\s]+\s+)?', '', line)
+        
+        if cleaned.strip():
+            cleaned_lines.append(cleaned)
+            
+    return '\n'.join(cleaned_lines)
+
+def remove_comments(text):
+    """Remove comments from assembly"""
+    lines = text.split('\n')
+    cleaned_lines = []
+    
+    for line in lines:
+        # Remove comments that start with #
+        cleaned = re.sub(r'\s*#.*$', '', line)
+        if cleaned.strip():
+            cleaned_lines.append(cleaned)
+            
+    return '\n'.join(cleaned_lines)
+
+
+def normalize_whitespace(text):
+    """Normalize whitespace and instruction formatting"""
+    lines = text.split('\n')
+    cleaned_lines = []
+    
+    for line in lines:
+        # Normalize whitespace: multiple spaces/tabs to single space
+        cleaned = re.sub(r'\s+', ' ', line.strip())
+        if cleaned:
+            cleaned_lines.append(cleaned)
+            
+    return '\n'.join(cleaned_lines)
+
+
+def normalize_instructions(text):
+    """Normalize instruction names and operand formatting"""
+    lines = text.split('\n')
+    normalized_lines = []
+    
+    for line in lines:
+        if not line.strip():
+            continue
+            
+        # Split into instruction and operands
+        parts = line.strip().split(None, 1)
+        if not parts:
+            continue
+            
+        instruction = parts[0]
+        operands = parts[1] if len(parts) > 1 else ""
+        
+        # Remove size suffixes from instructions (q, l, w, b)
+        # This normalizes both GCC assembly (pushq, movq, movl) and objdump disassembly (push, mov)
+        # to the same base instruction names (push, mov)
+        base_instruction = re.sub(r'([a-z]+)[qlwb]$', r'\1', instruction)
+        
+        # Normalize operand spacing: remove spaces around commas, add single space after commas
+        if operands:
+            # First remove all spaces around commas
+            operands = re.sub(r'\s*,\s*', ',', operands)
+            # Then add single space after commas  
+            operands = re.sub(r',', ', ', operands)
+        
+        if operands:
+            normalized_lines.append(f"{base_instruction} {operands}")
+        else:
+            normalized_lines.append(base_instruction)
+    
+    return '\n'.join(normalized_lines)
+
+
+def clean_hex_to_decimal(text):
+    """Clean up hex to decimal"""
+    lines = text.split('\n')
+    result_lines = []
+    
+    for line in lines:
+        tokens = line.split()
+        new_tokens = []
+        
+        for token in tokens:
+            if '0x' in token:
+                # Find all hex patterns in this token
+                def replace_hex(match):
+                    sign = match.group(1) or ''
+                    hex_val = match.group(2)
+                    decimal_val = int(hex_val, 16)
+                    return f"{sign}{decimal_val}"
+                
+                new_token = re.sub(r'(-?)0x([0-9a-f]+)', replace_hex, token, flags=re.IGNORECASE)
+                new_tokens.append(new_token)
+            else:
+                new_tokens.append(token)
+        
+        result_lines.append(' '.join(new_tokens))
+    
+    return '\n'.join(result_lines)
+
+
+def canonicalize_assembly(asm_text, func_name=None): 
+    """Clean up assembly for comparison"""
+    result = asm_text
+    
+    # Extract just the function we want
+    if func_name:
+        result = extract_function(result, func_name)
+    
+    # Clean it up step by step
+    result = remove_addresses_and_bytes(result)
+    result = remove_directives(result)
+    result = remove_comments(result)
+    result = clean_hex_to_decimal(result)
+    result = normalize_whitespace(result)
+    result = normalize_instructions(result)
+    
+    return result
+
+
+def calculate_normalized_edit_distance(asm1, asm2, func_name=None):
+    """Calculate normalized edit distance between two assembly strings"""
+    asm1 = canonicalize_assembly(asm1, func_name)
+    asm2 = canonicalize_assembly(asm2, func_name)
+    return editdistance.eval(asm1, asm2) / max(len(asm1), len(asm2))
+
+
+
+# **********************************************************
+# **********************************************************
+# **********************************************************
+# ************* LLM Generated Strategies ******************
+# **********************************************************
+# **********************************************************
+
+def strategy1_simple_regex(text):
+    """Strategy 1: Simple regex replacement for hex->decimal"""
+    def hex_to_dec(match):
+        sign = match.group(1) or ''
+        hex_val = match.group(2)
+        suffix = match.group(3) or ''
+        
+        decimal_val = int(hex_val, 16)
+        return f"{sign}{decimal_val}{suffix}"
+    
+    # Pattern: optional sign, 0x, hex digits, optional suffix
+    pattern = r'(-?)0x([0-9a-f]+)(\(%[er][a-z0-9]+\)|(?=\s|$|,))?'
+    result = re.sub(pattern, hex_to_dec, text, flags=re.IGNORECASE)
+    
+    return result
+
+
+def strategy3_multipass(text):
+    """Strategy 3: Multiple passes for different contexts"""
+    result = text
+    
+    # Pass 1: Memory references like -0x10(%rbp)
+    def convert_memory(match):
+        sign = match.group(1) or ''
+        hex_val = match.group(2)
+        reg = match.group(3)
+        decimal_val = int(hex_val, 16)
+        return f"{sign}{decimal_val}({reg}"
+    
+    result = re.sub(r'(-?)0x([0-9a-f]+)(\(%[er][a-z0-9]+\))', convert_memory, result, flags=re.IGNORECASE)
+    
+    # Pass 2: Immediate values like $0x10
+    def convert_immediate(match):
+        sign = match.group(1) or ''
+        hex_val = match.group(2)
+        decimal_val = int(hex_val, 16)
+        return f"${sign}{decimal_val}"
+    
+    result = re.sub(r'\$(-?)0x([0-9a-f]+)', convert_immediate, result, flags=re.IGNORECASE)
+    
+    # Pass 3: Standalone hex numbers
+    def convert_standalone(match):
+        sign = match.group(1) or ''
+        hex_val = match.group(2)
+        decimal_val = int(hex_val, 16)
+        return f"{sign}{decimal_val}"
+    
+    result = re.sub(r'(?<!\$)(-?)0x([0-9a-f]+)(?!\()', convert_standalone, result, flags=re.IGNORECASE)
+    
+    return result
+
+def strategy4_careful_contexts(text):
+    """Strategy 4: Careful context-aware conversion"""
+    lines = text.split('\n')
+    result_lines = []
+    
+    for line in lines:
+        # Skip function headers like "1129 <StateIdle>:"
+        if re.match(r'^\s*[0-9a-f]+\s+<.*>:', line, re.IGNORECASE):
+            result_lines.append(line)
+            continue
+        
+        new_line = line
+        
+        # Convert hex in memory references
+        def mem_convert(match):
+            sign = match.group(1) or ''
+            hex_val = match.group(2)
+            reg_part = match.group(3)
+            decimal_val = int(hex_val, 16)
+            return f"{sign}{decimal_val}{reg_part}"
+        
+        new_line = re.sub(r'(-?)0x([0-9a-f]+)(\(%[a-z0-9]+\))', mem_convert, new_line, flags=re.IGNORECASE)
+        
+        # Convert hex immediates
+        def imm_convert(match):
+            dollar = match.group(1)
+            sign = match.group(2) or ''
+            hex_val = match.group(3)
+            decimal_val = int(hex_val, 16)
+            return f"{dollar}{sign}{decimal_val}"
+        
+        new_line = re.sub(r'(\$)(-?)0x([0-9a-f]+)', imm_convert, new_line, flags=re.IGNORECASE)
+        
+        result_lines.append(new_line)
+    
+    return '\n'.join(result_lines)
+
+def strategy5_conservative(text):
+    """Strategy 5: Very conservative - only convert obvious cases"""
+    
+    def safe_convert(match):
+        try:
+            sign = match.group(1) or ''
+            hex_val = match.group(2)
+            suffix = match.group(3) or ''
+            
+            # Only convert if it's a reasonable size (avoid huge numbers)
+            if len(hex_val) <= 4:  # Max 4 hex digits = 65535 decimal
+                decimal_val = int(hex_val, 16)
+                return f"{sign}{decimal_val}{suffix}"
+            else:
+                return match.group(0)  # Keep original if too large
+        except (ValueError, OverflowError):
+            return match.group(0)  # Keep original if conversion fails
+    
+    # Only convert in very specific contexts
+    patterns = [
+        r'(-?)0x([0-9a-f]{1,4})(\(%[er][a-z0-9]+\))',  # Memory refs
+        r'\$(-?)0x([0-9a-f]{1,4})(?=\s|$|,)',          # Immediates
+    ]
+    
+    result = text
+    for pattern in patterns:
+        result = re.sub(pattern, safe_convert, result, flags=re.IGNORECASE)
+    
+    return result
+
+# **********************************************************
+# **********************************************************
+# **********************************************************
+# ************* LLM Generated Strategies ******************
+# **********************************************************
+# **********************************************************
