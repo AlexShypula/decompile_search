@@ -13,8 +13,8 @@ import glob
 import shutil
 import time
 import pytest
-from utils.c_code_dist import calculate_normalized_edit_distance_c
-from utils.asm_dist import calculate_normalized_edit_distance_asm
+from src.utils.c_code_dist import calculate_normalized_edit_distance_c
+from src.utils.asm_dist import calculate_normalized_edit_distance_asm
 
 # Constants for include paths (mirroring notebook setup)
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
@@ -846,6 +846,7 @@ class ExebenchEvaluator:
         
         # Create a temporary directory for compilation artifacts
         output_dir = tempfile.mkdtemp(prefix="decompile_")
+        os.chmod(output_dir, 0o755)
         self._temp_dirs.append(output_dir)
         
         impl_asm_str = "// No implementation assembly; potentially compilation failed before the assembly was generated"
@@ -913,6 +914,7 @@ class ExebenchEvaluator:
             # Step 4: Compile the implementation file to assembly
             impl_cmd = f"gcc -S -fcommon {flags} -o {impl_asm_file_path} {impl_file_path}"
             try:
+                assert os.path.exists(impl_file_path), f"Implementation file {impl_file_path} does not exist"
                 subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Assembly compilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
@@ -1484,7 +1486,7 @@ int main() {{
                 results["compilation_time"] += compilation_time
                 results["run_time"] += run_time
                 if dt in output:
-                    dt_results[idx] = output[dt]
+                    dt_results[str(idx)] = output[dt]
 
             if dt_results != {}:
                 results[dt] = dt_results
@@ -1650,6 +1652,8 @@ int main() {{
         correct = 0
         incorrect = 0
         comparison_data = []
+        
+        # import pdb; pdb.set_trace()
 
         for k, ref_output in reference_output_dict.items():
             dec_output = decompiled_output_dict[k]
@@ -1668,7 +1672,10 @@ int main() {{
                 incorrect += 1
 
         # Calculate percentage
-        percentage = correct / len(reference_output_dict) * 100.0
+        if len(reference_output_dict) == 0:
+            percentage = 100.0
+        else:
+            percentage = correct / len(reference_output_dict) * 100.0
 
         # Overall success
         all_correct = (incorrect == 0)
@@ -1708,15 +1715,18 @@ int main() {{
         for data_type in data_types:
             if data_type not in reference_output or data_type not in decompiled_output:
                 continue
-            correct, percentage, comparison_data = self._compare_outputs_io(reference_output[data_type], decompiled_output[data_type], subset_keys)
+            # import pdb; pdb.set_trace()
+            ok, percentage, comparison_data = self._compare_outputs_io(reference_output[data_type], decompiled_output[data_type], subset_keys)
             incorrect = comparison_data["incorrect"]
             total = comparison_data["total"]
-            n_correct += correct
+            n_correct += comparison_data["correct"]
             n_incorrect += incorrect
             n_total += total
             comparison_data[data_type] = comparison_data["comparisons"]
             
-        assert n_correct + n_incorrect == n_total, "n_correct + n_incorrect != n_total"
+        # print(f"n_correct: {n_correct}, n_incorrect: {n_incorrect}, n_total: {n_total}")
+            
+        assert n_correct + n_incorrect == n_total, f"n_correct + n_incorrect != n_total: {n_correct} + {n_incorrect} != {n_total}"
         
         percentage = n_correct / n_total * 100.0
         
@@ -1753,7 +1763,7 @@ int main() {{
             "asm_dist": asm_dist,
         }
         
-    def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, optimize_level="O0", compiler_flags="", data_type="both", subset_keys=None):
+    def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, optimize_level="-O0", compiler_flags="", data_type="both", subset_keys=None):
         """Evaluate decompiled function against reference implementation.
         
         Args:
@@ -1765,9 +1775,9 @@ int main() {{
         if reference_output is None:
             reference_output = self.get_reference_outputs(data_type=data_type, subset_keys=subset_keys)
         if reference_asm is None:
-            reference_asm = self.get_disassembly(data_type=data_type, subset_keys=subset_keys, compiler_flags=f"{optimize_level} {compiler_flags}")
+            reference_asm = self.get_disassembly(data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}")
             
-        decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, subset_keys=subset_keys, compiler_flags=f"{optimize_level} {compiler_flags}")
+        decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}")
         decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
         
         return self._evaluate(decompiled_func, decompiled_asm, self.func_def, reference_asm, reference_output, decompiled_output, data_type, subset_keys)
