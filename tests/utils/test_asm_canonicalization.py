@@ -1,5 +1,5 @@
 import pytest
-from src.utils.asm_dist import canonicalize_assembly, calculate_normalized_edit_distance
+from src.utils.asm_dist import canonicalize_assembly, calculate_normalized_edit_distance_asm
 
 
 class TestAssemblyCanonicalication:
@@ -83,15 +83,75 @@ Disassembly of section .fini:"""
     def test_state_idle_assembly_disassembly_canonicalization(self, state_idle_assembly, state_idle_disassembly):
         """Test that StateIdle assembly and disassembly canonicalize to the same result."""
         
+        print(f"\n{'='*80}")
+        print("ASSEMBLY vs DISASSEMBLY CANONICALIZATION")
+        print(f"{'='*80}")
+        
+        print(f"\nORIGINAL ASSEMBLY (first 300 chars):")
+        print(repr(state_idle_assembly[:300] + "..."))
+        print(f"\nORIGINAL DISASSEMBLY (first 300 chars):")
+        print(repr(state_idle_disassembly[:300] + "..."))
+        
+        # Import individual functions to show step-by-step
+        from src.utils.asm_dist import (
+            extract_function, remove_addresses_and_bytes, remove_directives, 
+            remove_comments, clean_hex_to_decimal, normalize_whitespace, normalize_instructions
+        )
+        
+        print(f"\n{'+'*60}")
+        print("STEP-BY-STEP CANONICALIZATION OF DISASSEMBLY")
+        print(f"{'+'*60}")
+        
+        step1 = extract_function(state_idle_disassembly, "StateIdle")
+        print(f"1. After extract_function('StateIdle'):")
+        print(repr(step1))
+        
+        step2 = remove_addresses_and_bytes(step1)
+        print(f"\n2. After remove_addresses_and_bytes():")
+        print(repr(step2))
+        
+        step3 = remove_directives(step2)
+        print(f"\n3. After remove_directives():")
+        print(repr(step3))
+        
+        step4 = remove_comments(step3)
+        print(f"\n4. After remove_comments():")
+        print(repr(step4))
+        
+        step5 = clean_hex_to_decimal(step4)
+        print(f"\n5. After clean_hex_to_decimal():")
+        print(repr(step5))
+        
+        step6 = normalize_whitespace(step5)
+        print(f"\n6. After normalize_whitespace():")
+        print(repr(step6))
+        
+        step7 = normalize_instructions(step6)
+        print(f"\n7. After normalize_instructions() [FINAL]:")
+        print(repr(step7))
+        
+        print(f"\n{'+'*60}")
+        print("FINAL CANONICALIZATION RESULTS")
+        print(f"{'+'*60}")
+        
         # Canonicalize both
         canonicalized_assembly = canonicalize_assembly(state_idle_assembly, func_name="StateIdle")
         canonicalized_disassembly = canonicalize_assembly(state_idle_disassembly, func_name="StateIdle")
         
-        # Print for debugging
-        print("\nCanonicalized Assembly:")
+        print(f"Assembly canonicalized:")
         print(repr(canonicalized_assembly))
-        print("\nCanonicalized Disassembly:")
+        print(f"\nDisassembly canonicalized:")
         print(repr(canonicalized_disassembly))
+        
+        print(f"\nARE THEY IDENTICAL? {canonicalized_assembly == canonicalized_disassembly}")
+        
+        if canonicalized_assembly != canonicalized_disassembly:
+            print(f"\nDIFFERENCE ANALYSIS:")
+            asm_lines = canonicalized_assembly.split('\n')
+            dis_lines = canonicalized_disassembly.split('\n')
+            for i, (a, d) in enumerate(zip(asm_lines, dis_lines)):
+                if a != d:
+                    print(f"  Line {i+1}: ASM='{a}' vs DIS='{d}'")
         
         # They should be identical after canonicalization
         assert canonicalized_assembly == canonicalized_disassembly, \
@@ -103,7 +163,7 @@ Disassembly of section .fini:"""
         """Test that the normalized edit distance between assembly and disassembly is zero."""
         
         # Calculate normalized edit distance
-        distance = calculate_normalized_edit_distance(state_idle_assembly, state_idle_disassembly, func_name="StateIdle")
+        distance = calculate_normalized_edit_distance_asm(state_idle_assembly, state_idle_disassembly, func_name="StateIdle")
         
         print(f"\nNormalized edit distance: {distance}")
         
@@ -141,7 +201,7 @@ Disassembly of section .fini:"""
         print(repr(canonicalized_disassembly))
         
         # They should be very similar (may differ in instruction format but same semantics)
-        distance = calculate_normalized_edit_distance(assembly, disassembly)
+        distance = calculate_normalized_edit_distance_asm(assembly, disassembly)
         print(f"\nEdit distance: {distance}")
         
         # The distance should be very low (close to 0)

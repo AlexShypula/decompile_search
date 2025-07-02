@@ -50,7 +50,7 @@ class TestExebenchEvaluator:
         
         # Check if the output matches the expected output
         assert 'synthetic' in ref_outputs, "Synthetic data should be available"
-        actual_output = ref_outputs['synthetic'][0]  # First (only) output for this test case
+        actual_output = ref_outputs['synthetic']["0"]  # First (only) output for this test case
         
         # Print outputs for debugging
         print("Actual output:", json.dumps(actual_output, indent=2))
@@ -80,8 +80,8 @@ class TestExebenchEvaluator:
         assert 'synthetic' in ref_outputs, "Synthetic data should be available"
         assert 'synthetic' in dec_outputs, "Synthetic data should be available"
         
-        ref_output = ref_outputs['synthetic'][0]
-        dec_output = dec_outputs['synthetic'][0]
+        ref_output = ref_outputs['synthetic']["0"]
+        dec_output = dec_outputs['synthetic']["0"]
         
         # Print outputs for debugging
         print("Reference output:", json.dumps(ref_output, indent=2))
@@ -118,7 +118,7 @@ class TestExebenchEvaluator:
         assert 'real' in ref_outputs, "Outputs for 'real' data should be available."
         assert ref_outputs['real'], "The 'real' output list should not be empty."
         
-        real_output = ref_outputs['real'][0] # First (only) output for this test case
+        real_output = ref_outputs['real']["0"] # First (only) output for this test case
         
         expected_output = {"c": "42clefy"}
         
@@ -153,7 +153,7 @@ class TestExebenchEvaluator:
         assert 'real' in ref_outputs, "Outputs for 'real' data should be available."
         assert ref_outputs['real'], "The 'real' output list should not be empty."
         
-        real_output_data = ref_outputs['real'][0]
+        real_output_data = ref_outputs['real']["0"]
         
         print("\n--- Reference Output (Real Data, Test Case 0) ---")
         print(json.dumps(real_output_data, indent=2))
@@ -164,8 +164,9 @@ class TestExebenchEvaluator:
         expected_real_output_list = [{'c': '42clefy'}, {'c': '62jghmlev'}, {'c': '28hhhubowiivwgrlspjtqbxyofo'}, {'c': '64wqogifmmpksq'}, {'c': '35xnmgdmqhxskqlxpivekhwopkxh'}, {'c': '09cnklnd'}, {'c': '97q'}, {'c': ';0pbgqkqvomqwxiibvdvxs'}, {'c': '58uwrbwrqeysmnudlp'}, {'c': '62vefxrqbrosuryskbqxxhqxxtdz'}]
         
         for i in range(len(expected_real_output_list)):
-            assert diff_io(expected_real_output_list[i], ref_outputs['real'][i]), \
-                f"Decompiled 'real' output should match reference 'real' output. Ref: {expected_real_output_list[i]}, Dec: {ref_outputs['real'][i]}"
+            key = str(i)
+            assert diff_io(expected_real_output_list[i], ref_outputs['real'][key]), \
+                f"Decompiled 'real' output should match reference 'real' output. Ref: {expected_real_output_list[i]}, Dec: {ref_outputs['real'][key]}"
         
         assert real_output_data is not None, "The 'real' output data should not be None."
 
@@ -198,8 +199,8 @@ class TestExebenchEvaluator:
         assert 'real' in dec_outputs, "Decompiled outputs for 'real' data should be available."
         assert dec_outputs['real'], "The 'real' decompiled output list should not be empty."
         
-        ref_output_data = ref_outputs['real'][0]
-        dec_output_data = dec_outputs['real'][0]
+        ref_output_data = ref_outputs['real']["0"]
+        dec_output_data = dec_outputs['real']["0"]
 
         print("\n--- Reference Output (Real Data, Test Case 0) ---")
         print(json.dumps(ref_output_data, indent=2))
@@ -208,8 +209,9 @@ class TestExebenchEvaluator:
         print("--- End Outputs ---\n")
         
         for i in range(len(ref_outputs['real'])): 
-            assert diff_io(ref_outputs['real'][i], dec_outputs['real'][i]), \
-                f"Decompiled 'real' output should match reference 'real' output. Ref: {ref_outputs['real'][i]}, Dec: {dec_outputs['real'][i]}"
+            key = str(i)
+            assert diff_io(ref_outputs['real'][key], dec_outputs['real'][key]), \
+                f"Decompiled 'real' output should match reference 'real' output. Ref: {ref_outputs['real'][key]}, Dec: {dec_outputs['real'][key]}"
     
     @pytest.mark.skipif(SKIP_REAL_TESTS, reason="Skipping real tests")
     def test_get_disassembly_reference_real(self, exebench_real_row):
@@ -485,8 +487,8 @@ Disassembly of section .fini:"""
             assert 'synthetic' in dec_outputs, "Decompiled outputs should be available"
             assert 'synthetic' in ref_outputs, "Reference outputs should be available"
             
-            dec_output = dec_outputs['synthetic'][0]
-            ref_output = ref_outputs['synthetic'][0]
+            dec_output = dec_outputs['synthetic']["0"]
+            ref_output = ref_outputs['synthetic']["0"]
             
             print("Reference output:", json.dumps(ref_output, indent=2))
             print("Decompiled output:", json.dumps(dec_output, indent=2))
@@ -580,8 +582,8 @@ Disassembly of section .fini:"""
             assert 'real' in dec_outputs, "Decompiled outputs should be available"
             assert 'real' in ref_outputs, "Reference outputs should be available"
             
-            dec_output = dec_outputs['real'][0]
-            ref_output = ref_outputs['real'][0]
+            dec_output = dec_outputs['real']["0"]
+            ref_output = ref_outputs['real']["0"]
             
             print("Reference output (real):", json.dumps(ref_output, indent=2))
             print("Decompiled output (real):", json.dumps(dec_output, indent=2))

@@ -13,6 +13,8 @@ import glob
 import shutil
 import time
 import pytest
+import logging
+import traceback
 from src.utils.c_code_dist import calculate_normalized_edit_distance_c
 from src.utils.asm_dist import calculate_normalized_edit_distance_asm
 
@@ -679,6 +681,7 @@ class ExebenchEvaluator:
         
         # Create a temporary directory for compilation artifacts
         output_dir = tempfile.mkdtemp(prefix="decompile_")
+        os.chmod(output_dir, 0o755)
         self._temp_dirs.append(output_dir)
         
         try:
@@ -1320,7 +1323,8 @@ int main() {{
         )
 
     def _compile_and_run_single_test_case(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, 
+        compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False 
     ) -> Dict[str, Any]:
         """Compile with the right dummy function and run a single test case.
 
@@ -1332,6 +1336,7 @@ int main() {{
             compiler_flags: Optional compiler flags
             compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
             run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
+            check: if True, raise an error if the compilation or execution fails
 
         Returns:
             Dictionary mapping data type to output for this test case
@@ -1351,6 +1356,9 @@ int main() {{
         }
         compilation_time = 0
         run_time = 0
+        
+        compilation_failed = False
+        run_failed = False
 
         # Process each data type
         for dt in data_type if data_type != "both" else ["synthetic", "real"]:
@@ -1374,14 +1382,23 @@ int main() {{
             # Compile the executable using the existing _compile method
             # We're compiling just one data type at a time
             start_compile_time = time.perf_counter()
-            executables = self._compile(
-                data_type=dt,
-                compiler_flags=compiler_flags,
-                dummy_func_idx=test_case_idx,  # Use test_case_idx as dummy_func_idx
-                is_reference=is_reference,
-                func_def=func_def,
-                compile_timeout=compile_timeout,
-            )
+            try: 
+                executables = self._compile(
+                    data_type=dt,
+                    compiler_flags=compiler_flags,
+                    dummy_func_idx=test_case_idx,  # Use test_case_idx as dummy_func_idx
+                    is_reference=is_reference,
+                    func_def=func_def,
+                    compile_timeout=compile_timeout,
+                )
+            except Exception as e:
+                if check:
+                    raise e
+                else:
+                    results[dt] = f"compilation_failed:\n{traceback.format_exc()}"
+                    compilation_failed = True
+                    continue
+
             end_compile_time = time.perf_counter()
             _compilation_time = end_compile_time - start_compile_time
             compilation_time += _compilation_time
@@ -1395,7 +1412,16 @@ int main() {{
             # Run the test case
             test_case = data_dict["io_pairs"]["input"][test_case_idx]
             start_run_time = time.perf_counter()
-            output = self._run_test_case(executables[dt], test_case, run_timeout)
+            try:
+                output = self._run_test_case(executables[dt], test_case, run_timeout)
+            except Exception as e:
+                if check:
+                    raise e
+                else:
+                    results[dt] = f"run_failed:\n{traceback.format_exc()}"
+                    run_failed = True
+                    continue
+                
             end_run_time = time.perf_counter()
             _run_time = end_run_time - start_run_time
             run_time += _run_time
@@ -1424,10 +1450,12 @@ int main() {{
             "results": results,
             "compilation_time": compilation_time,
             "run_time": run_time,
+            "compilation_failed": compilation_failed,
+            "run_failed": run_failed,
         }
 
     def _get_outputs(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False
     ) -> Dict[str, List[Any]]:
         """Get outputs for test cases.
 
@@ -1446,6 +1474,8 @@ int main() {{
         results = {
             "compilation_time": 0,
             "run_time": 0,
+            "compilation_failed": False,
+            "run_failed": False,
         }
 
         # Determine which test cases to run for each data type
@@ -1478,13 +1508,19 @@ int main() {{
                     compiler_flags=compiler_flags,
                     compile_timeout=compile_timeout,
                     run_timeout=run_timeout,
+                    check=check,
                 )
                 output = output_data["results"]
                 compilation_time = output_data["compilation_time"]
                 run_time = output_data["run_time"]
+                compilation_failed = output_data["compilation_failed"]
+                run_failed = output_data["run_failed"]
                 
                 results["compilation_time"] += compilation_time
                 results["run_time"] += run_time
+                ## if any of the test cases failed, set the overall compilation and run failed to True
+                results["compilation_failed"] = results["compilation_failed"] or compilation_failed
+                results["run_failed"] = results["run_failed"] or run_failed
                 if dt in output:
                     dt_results[str(idx)] = output[dt]
 
@@ -1494,7 +1530,7 @@ int main() {{
         return results
 
     def get_reference_outputs(
-        self, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT
+        self, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False
     ) -> Dict[str, Any]:
         """Get outputs from reference implementation.
 
@@ -1515,10 +1551,11 @@ int main() {{
             compiler_flags=compiler_flags,
             compile_timeout=compile_timeout,
             run_timeout=run_timeout,
+            check=check,
         )
 
     def get_decompiled_outputs(
-        self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT
+        self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False
     ) -> Dict[str, Any]:
         """Get outputs from decompiled implementation.
 
@@ -1541,6 +1578,7 @@ int main() {{
             compiler_flags=compiler_flags,
             compile_timeout=compile_timeout,
             run_timeout=run_timeout,
+            check=check,
         )
 
     def _run_test_case(self, executable, test_case, run_timeout=DEFAULT_RUN_TIMEOUT) -> Any:
@@ -1708,6 +1746,7 @@ int main() {{
         else:
             data_types = [data_type]
             
+
         n_correct = 0
         n_incorrect = 0
         n_total = 0
@@ -1727,10 +1766,18 @@ int main() {{
         # print(f"n_correct: {n_correct}, n_incorrect: {n_incorrect}, n_total: {n_total}")
             
         assert n_correct + n_incorrect == n_total, f"n_correct + n_incorrect != n_total: {n_correct} + {n_incorrect} != {n_total}"
+        compilation_failed = decompiled_output["compilation_failed"]
+        run_failed = decompiled_output["run_failed"]
         
         percentage = n_correct / n_total * 100.0
         
+        if compilation_failed or run_failed:
+            assert percentage < 100.0, f"percentage >= 100.0 when compilation_failed or run_failed: {percentage}, decompiled_output: {decompiled_output}"
+            assert n_correct != n_total, f"n_correct == n_total when compilation_failed or run_failed: {n_correct} == {n_total}, decompiled_output: {decompiled_output}"
+        
         return (n_correct == n_total, percentage, {
+            "compilation_failed": decompiled_output["compilation_failed"],
+            "run_failed": decompiled_output["run_failed"],
             "correct": n_correct,
             "incorrect": n_incorrect,
             "total": n_total,
@@ -1759,6 +1806,8 @@ int main() {{
             "io_correct": io_correct,
             "io_percentage": io_percentage,
             "io_comparison_data": io_comparison_data,
+            "compilation_failed": decompiled_output["compilation_failed"],
+            "run_failed": decompiled_output["run_failed"],
             "c_dist": c_dist,
             "asm_dist": asm_dist,
         }
@@ -1773,12 +1822,15 @@ int main() {{
         """
         
         if reference_output is None:
-            reference_output = self.get_reference_outputs(data_type=data_type, subset_keys=subset_keys)
-        if reference_asm is None:
+            reference_output = self.get_reference_outputs(data_type=data_type)
+        if reference_asm is None: 
             reference_asm = self.get_disassembly(data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}")
-            
+        
         decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}")
-        decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
+        if not decompiled_output["compilation_failed"]:
+            decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
+        else:
+            decompiled_asm = ""
         
         return self._evaluate(decompiled_func, decompiled_asm, self.func_def, reference_asm, reference_output, decompiled_output, data_type, subset_keys)
     
