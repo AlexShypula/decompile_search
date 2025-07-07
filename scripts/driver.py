@@ -367,7 +367,7 @@ def main():
         logger.info(f"Processing {len(data_to_process)} items")
         with tqdm_joblib(tqdm(total=len(data_to_process), desc="Processing samples", file=sys.stderr)) as pbar, \
              open(jsonl_file, "a") as fout:
-            for result in Parallel(n_jobs=args.num_proc, prefer="processes")(delayed(process_single_row)(row) for row in data_to_process):
+            for result in Parallel(n_jobs=args.num_proc, prefer="processes", return_as="generator_unordered")(delayed(process_single_row)(row) for row in data_to_process):
                 if result is not None:
                     fout.write(json.dumps(result) + "\n")
                 # Extra flush for visibility
