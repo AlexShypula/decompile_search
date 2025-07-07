@@ -15,13 +15,15 @@ echo 'export PATH="$HOME/miniconda/bin:$PATH"' >> ~/.bashrc
 export PATH="$HOME/miniconda/bin:$PATH"
 
 # Initialize conda for your shell
-~/miniconda/bin/conda init bash
+eval "$(~/miniconda/bin/conda shell.bash hook)"
+conda init bash
 source ~/.bashrc
 
 # Create Python 3.10 environment
 conda create -n ai_research python=3.10 -y
 
 # Activate environment
+eval "$(~/miniconda/bin/conda shell.bash hook)"
 conda activate ai_research
 
 # Install PyTorch with GPU support
@@ -38,6 +40,6 @@ pip install nltk spacy
 python -m spacy download en_core_web_sm
 pip install wandb mlflow
 pip install tqdm requests pillow ipywidgets zstandard
-
+pip install editdistance datasets pytest joblib 
 
 python -m ipykernel install --user --name=ai_research --display-name="Python (ai_research)"
