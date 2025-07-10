@@ -1,0 +1,8 @@
+input_jsonl: "my_results.jsonl"
+output_dir: "eval_out"
+generations_column: "generations"
+data_type: "synthetic"
+compiler_flags: "-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
+limit: null
+start_from: 0
+debug: false

@@ -1,0 +1,11 @@
+input_jsonl: "/workspaces/decompile_search/data/exebench_mining/test_synth/results_asm_compile_successful.jsonl"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/test_synth/eval_debug_subset_200_v2"
+generations_column: "func_def"
+data_type: "synthetic"
+compiler_flags: "-O0 -fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
+limit: 60
+start_from: 0
+debug: true
+shuffle: true
+n_jobs: 30
+save_filtered_results: true

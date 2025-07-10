@@ -1,0 +1,409 @@
+#!/usr/bin/env python
+"""
+LLM Inference Script for ExeBench Decompilation
+
+This script takes successful results from driver.py and runs LLM inference to regenerate
+C functions from either decompiled source code or disassembly using vLLM for efficient inference.
+
+# Example config.yaml:
+# input_file: "results_asm_compile_successful.json"
+# output_dir: "inference_out"
+# input_column: "decompile.source"
+# model_name: "huggingface/model"
+# tensor_parallel_size: 1
+# max_model_len: 4096
+# gpu_memory_utilization: 0.9
+# trust_remote_code: true
+# temperature: 0.7
+# top_p: 0.9
+# top_k: -1
+# num_samples: 1
+# max_tokens: 512
+# stop_sequences: ['#', '\n\n\n']
+# debug: false
+# limit: null
+# start_from: 0
+"""
+
+import json
+import argparse
+import logging
+import os
+import sys
+from pathlib import Path
+from typing import Dict, Any, List, Optional
+import re
+import time
+from datetime import datetime
+import traceback
+import copy
+import yaml
+from dataclasses import dataclass, field
+import os 
+
+from src.models.vllm_sampler import VLLMSampler
+
+
+def setup_logging(debug=False, log_file=None):
+    """Setup logging configuration"""
+    level = logging.DEBUG if debug else logging.INFO
+    
+    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    
+    root_logger = logging.getLogger()
+    root_logger.setLevel(level)
+    root_logger.handlers.clear()
+    
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(level)
+    console_handler.setFormatter(formatter)
+    root_logger.addHandler(console_handler)
+    
+    if log_file:
+        file_handler = logging.FileHandler(log_file, mode='w')
+        file_handler.setLevel(level)
+        file_handler.setFormatter(formatter)
+        root_logger.addHandler(file_handler)
+
+
+def extract_c_function(response: str, stop_sequences: List[str] = None) -> str:
+    """Extract C function code from LLM response"""
+    
+    # First, truncate at stop sequences if provided
+    if stop_sequences:
+        for stop_seq in stop_sequences:
+            if stop_seq in response:
+                response = response.split(stop_seq)[0]
+    
+    # Look for code between ```c and ``` or similar patterns
+    patterns = [
+        r'```c\s*\n(.*?)\n```',
+        r'```\s*\n(.*?)\n```', 
+        r'```c(.*?)```',
+        r'```(.*?)```'
+    ]
+    
+    for pattern in patterns:
+        match = re.search(pattern, response, re.DOTALL)
+        if match:
+            return match.group(1).strip()
+    
+    # If no code blocks found, try to extract function-like content
+    # Look for patterns like "type functionname(" 
+    lines = response.split('\n')
+    function_lines = []
+    in_function = False
+    brace_count = 0
+    
+    for line in lines:
+        # Check if this looks like a function definition
+        if not in_function and re.search(r'\w+\s+\w+\s*\([^)]*\)\s*\{?', line):
+            in_function = True
+            function_lines.append(line)
+            brace_count += line.count('{') - line.count('}')
+        elif in_function:
+            function_lines.append(line)
+            brace_count += line.count('{') - line.count('}')
+            if brace_count <= 0 and '}' in line:
+                break
+    
+    if function_lines:
+        return '\n'.join(function_lines).strip()
+    
+    # Last resort: return the whole response
+    return response.strip()
+
+
+def prepare_batch_inputs(
+    samples: List[Dict[str, Any]], 
+    input_column: str
+) -> List[Dict[str, Any]]:
+    """Prepare all inputs for batch processing"""
+    
+    logger = logging.getLogger(__name__)
+    batch_inputs = []
+    
+    for i, sample in enumerate(samples):
+        try:
+            # Extract input data based on column specification
+            input_data = None
+            input_type = None
+            opt_level = "O0"  # Default optimization level
+            
+            if input_column == "decompile.source":
+                if sample.get("decompile") and isinstance(sample["decompile"], dict):
+                    input_data = sample["decompile"].get("source", "")
+                    input_type = "decompiled_source"
+            elif input_column == "disassembly":
+                input_data = sample.get("disassembly", "")
+                input_type = "disassembly"
+                # Extract opt level for assembly
+                opt_level = sample.get("opt_level", "O0")
+            else:
+                # Try to parse as nested key
+                raise NotImplementedError(f"Unsupported input column: {input_column}, only decompile.source and disassembly are supported")
+            
+            if not input_data:
+                logger.warning(f"Could not extract input data from sample {i} column '{input_column}'")
+                continue
+            
+            # Get function info
+            func_name = sample.get("fname", "unknown")
+            func_signature = sample.get("func_signature", "")
+            
+            # Create prompt with optimization level
+            # prompt = create_prompt(input_data, input_type, opt_level, func_name, func_signature)
+            new_batch_input = copy.deepcopy(sample)
+            
+            new_batch_input.update({
+                "sample_index": i,
+                "sample": sample,
+                "input_data": input_data,
+                "input_type": input_type,
+                "opt_level": opt_level,
+                "func_name": func_name,
+                "func_signature": func_signature
+            })
+            
+            batch_inputs.append(new_batch_input)
+            
+        except Exception as e:
+            logger.warning(f"Failed to prepare input for sample {i}: {e}")
+    
+    return batch_inputs
+
+
+def run_batch_inference(
+    llm: VLLMSampler,
+    batch_inputs: List[Dict[str, Any]],
+    input_type: str,
+    opt_level: str,
+    stop_sequences: List[str] = None,
+) -> List[Dict[str, Any]]:
+    """Run batch inference using vLLM"""
+    
+    logger = logging.getLogger(__name__)
+    
+    # Prepare prompts for batch processing
+    # If num_samples > 1, we need to repeat each prompt
+    prompts = [
+        batch_input["input_data"] for batch_input in batch_inputs
+    ]
+    
+    
+    logger.info(f"Running batch inference on {len(prompts)} prompts ({len(batch_inputs)} samples)")
+    
+    # Run inference
+    # outputs = llm.generate(prompts, sampling_params)
+    batched_outputs = llm.sample_batch(prompts, input_type, opt_level)
+    
+    # Process results
+    results = []
+    
+    for prompt_output, input_dict in zip(batched_outputs, batch_inputs):
+        
+        _prompt = prompt_output.prompt
+        generations = [prompt_output.outputs[i].text for i in range(len(prompt_output.outputs))]
+        extracted_functions = [extract_c_function(generation, stop_sequences) for generation in generations
+                               ]
+        final_dict = copy.deepcopy(input_dict)
+        final_dict["prompt"] = _prompt
+        final_dict["generations"] = generations
+        final_dict["number_of_generations"] = len(generations)
+        final_dict["extracted_functions"] = extracted_functions
+        final_dict["timestamp"] = datetime.now().isoformat()
+        results.append(final_dict)
+    
+    return results
+
+
+@dataclass
+class InferenceConfig:
+    input_file: str
+    output_dir: str
+    input_column: str # decompile.source or disassembly
+    model_name: str
+    opt_level: str = "O0"
+    tensor_parallel_size: int = 1
+    max_model_len: int = 4096
+    gpu_memory_utilization: float = 0.9
+    trust_remote_code: bool = True
+    temperature: float = 0.7
+    top_p: float = 0.9
+    top_k: int = -1
+    num_samples: int = 1
+    max_tokens: int = 512
+    stop_sequences: list = field(default_factory=lambda: ['#', '\n\n\n'])
+    debug: bool = False
+    limit: int = None
+    start_from: int = 0
+    devices: str = "0,1,2,3,4,5,6,7"
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Run LLM inference on ExeBench results using vLLM')
+    parser.add_argument('--config_path', type=str, default='config.yaml', help='Path to YAML config file')
+    args = parser.parse_args()
+    config_path = args.config_path
+    if not os.path.exists(config_path):
+        print("Config file 'config.yaml' not found. Please create it. Example config:\n")
+        print("""input_file: "results_asm_compile_successful.json"
+output_dir: "inference_out"
+input_column: "decompile.source"
+opt_level: "O0"
+model_name: "huggingface/model"
+tensor_parallel_size: 1
+max_model_len: 4096
+gpu_memory_utilization: 0.9
+trust_remote_code: true
+temperature: 0.7
+top_p: 0.9
+top_k: -1
+num_samples: 1
+max_tokens: 512
+stop_sequences: ['#', '\n\n\n']
+debug: false
+limit: null
+start_from: 0
+""")
+        return
+    with open(config_path, 'r') as f:
+        config = yaml.safe_load(f)
+    cfg = InferenceConfig(**config)
+
+    # Setup logging
+    logging.basicConfig(level=logging.DEBUG if cfg.debug else logging.INFO)
+    logger = logging.getLogger(__name__)
+    logger.info(f"Loaded config from {config_path}")
+    logger.info(f"Model: {cfg.model_name}")
+    logger.info(f"Input file: {cfg.input_file}")
+    logger.info(f"Output dir: {cfg.output_dir}")
+    logger.info(f"Input column: {cfg.input_column}")
+    logger.info(f"Opt level: {cfg.opt_level}")
+    logger.info(f"Num samples: {cfg.num_samples}")
+    logger.info(f"Temperature: {cfg.temperature}")
+    logger.info(f"Top-p: {cfg.top_p}")
+    logger.info(f"Top-k: {cfg.top_k}")
+    logger.info(f"Max tokens: {cfg.max_tokens}")
+    logger.info(f"Stop sequences: {cfg.stop_sequences}")
+    logger.info(f"Limit: {cfg.limit}")
+    logger.info(f"Start from: {cfg.start_from}")
+    
+    os.environ["CUDA_VISIBLE_DEVICES"] = cfg.devices
+    
+    if not os.path.exists(cfg.output_dir):
+        os.makedirs(cfg.output_dir, exist_ok=True)  
+        
+    logger.info(f"Output dir: {cfg.output_dir}")
+
+    # Load input data
+    logger.info("Loading input data...")
+    
+    # with open(cfg.input_file, 'r') as f:
+    #     samples = json.load(f)
+    
+    # load in jsonl 
+    samples = []
+    with open(cfg.input_file, 'r') as f:
+        for line in f:
+            samples.append(json.loads(line))
+    
+    if cfg.limit:
+        samples = samples[cfg.start_from:cfg.start_from + cfg.limit]
+    else:
+        samples = samples[cfg.start_from:]
+    
+    logger.info(f"Loaded {len(samples)} samples")
+    
+    # Load vLLM model
+    llm = VLLMSampler(
+        model_name=cfg.model_name,
+        tensor_parallel_size=cfg.tensor_parallel_size,
+        max_model_len=cfg.max_model_len,
+        gpu_memory_utilization=cfg.gpu_memory_utilization,
+        trust_remote_code=cfg.trust_remote_code,
+        n=cfg.num_samples,
+        top_p=cfg.top_p,
+        temperature=cfg.temperature,
+        stop_sequences=cfg.stop_sequences,
+        max_tokens=cfg.max_tokens,
+    )
+    
+    
+    # Save configuration
+    config = {
+        "model_name": cfg.model_name,
+        "input_file": cfg.input_file,
+        "input_column": cfg.input_column,
+        "opt_level": cfg.opt_level,
+        "stop_sequences": cfg.stop_sequences,
+        "tensor_parallel_size": cfg.tensor_parallel_size,
+        "max_model_len": cfg.max_model_len,
+        "gpu_memory_utilization": cfg.gpu_memory_utilization,
+        "n": cfg.num_samples,
+        "top_p": cfg.top_p,
+        "temperature": cfg.temperature,
+        "stop_sequences": cfg.stop_sequences,
+        "num_samples": cfg.num_samples,
+        "timestamp": datetime.now().isoformat(),
+        "total_samples": len(samples)
+    }
+    
+    with open(os.path.join(cfg.output_dir, "config.yaml"), 'w') as f:
+        yaml.dump(config, f)
+    
+    # Prepare batch inputs
+    logger.info("Preparing batch inputs...")
+    batch_inputs = prepare_batch_inputs(samples, cfg.input_column)
+    logger.info(f"Prepared {len(batch_inputs)} valid inputs")
+    
+    if not batch_inputs:
+        logger.error("No valid inputs found")
+        return
+    
+    # Run batch inference
+    logger.info("Starting batch inference...")
+    try:
+        results = run_batch_inference(llm, 
+                                      batch_inputs, 
+                                      input_type=cfg.input_column,
+                                      opt_level=cfg.opt_level,
+                                    #   num_samples=cfg.num_samples, 
+                                      stop_sequences=cfg.stop_sequences)
+                                    #   max_tokens=cfg.max_tokens)
+        logger.info(f"Successfully completed inference on {len(results)} samples")
+        
+        # Save results
+        results_dir = os.path.join(cfg.output_dir, "results")
+        os.makedirs(results_dir, exist_ok=True)
+        
+        results_path = os.path.join(cfg.output_dir, "results.jsonl")
+        
+        for i, result in enumerate(results):
+            with open(results_path, 'a') as f:
+                f.write(json.dumps(result) + "\n")
+        
+        # Save summary
+        summary = {
+            "total_samples": len(samples),
+            "successful": len(results),
+            "failed": len(samples) - len(results),
+            "success_rate": len(results) / len(samples) if samples else 0,
+            "config": config,
+            "completion_time": datetime.now().isoformat()
+        }
+        
+        with open(os.path.join(cfg.output_dir, "summary.json"), 'w') as f:
+            json.dump(summary, f, indent=2)
+        
+        logger.info(f"Inference completed. Success: {len(results)}, Failed: {len(samples) - len(results)}")
+        logger.info(f"Results saved to {results_path}")
+        
+    except Exception as e:
+        logger.error(f"Batch inference failed: {e}")
+        logger.debug(f"Traceback: {traceback.format_exc()}")
+        raise
+
+
+if __name__ == "__main__":
+    main() 
