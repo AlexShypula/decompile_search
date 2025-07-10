@@ -15,17 +15,26 @@ echo 'export PATH="$HOME/miniconda/bin:$PATH"' >> ~/.bashrc
 export PATH="$HOME/miniconda/bin:$PATH"
 
 # Initialize conda for your shell
-~/miniconda/bin/conda init bash
+eval "$(~/miniconda/bin/conda shell.bash hook)"
+conda init bash
 source ~/.bashrc
 
 # Create Python 3.10 environment
 conda create -n ai_research python=3.10 -y
 
+# Install compiler toolchain FIRST (prevents vLLM compilation errors)
+conda install gcc_linux-64 gxx_linux-64 -c conda-forge -y
+
+
 # Activate environment
+eval "$(~/miniconda/bin/conda shell.bash hook)"
 conda activate ai_research
 
 # Install PyTorch with GPU support
 conda install pytorch torchvision torchaudio pytorch-cuda=12.1 -c pytorch -c nvidia -y
+
+# # Install NVML library matching your driver (prevents NVML version mismatch)
+# pip install nvidia-ml-py==12.560.30
 
 # Install Hugging Face and basic AI research libraries
 pip install transformers datasets tokenizers accelerate
@@ -38,6 +47,10 @@ pip install nltk spacy
 python -m spacy download en_core_web_sm
 pip install wandb mlflow
 pip install tqdm requests pillow ipywidgets zstandard
+pip install editdistance datasets pytest joblib vllm gpustat
 
+# Fix NVML symlink (add this at the end)
+# sudo rm -f /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1
+# sudo ln -s libnvidia-ml.so.560.35.05 /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1
 
 python -m ipykernel install --user --name=ai_research --display-name="Python (ai_research)"

@@ -30,7 +30,7 @@
   // Mounts for data and cache
   "mounts": [
     // "source=/home/alex/Documents/PennPhD/decompile_search,target=/workspaces/decompile_search,type=bind,consistency=cached",
-    "source=/home/data1/decompile_search_data,target=/workspaces/decompile_search/data,type=bind,consistency=cached"
+    "source=/data0/shypula/decompile_search_workspace,target=/workspaces/decompile_search/data,type=bind,consistency=cached"
   ],
   // Environment variables for HF cache
   "containerEnv": {
@@ -38,6 +38,7 @@
   },
   // Leverage GPU capabilities
   "runArgs": [
-    "--gpus=all"
+    "--gpus=all",
+    "--ipc=host"
   ]
 }

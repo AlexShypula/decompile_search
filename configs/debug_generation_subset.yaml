@@ -1,0 +1,11 @@
+input_jsonl: "/workspaces/decompile_search/data/exebench_mining/test_synth/eval_debug_subset_200_v2/inference_results/results.jsonl"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/test_synth/eval_debug_subset_200_v2/inference_eval_results/"
+generations_column: "generations"
+data_type: "synthetic"
+compiler_flags: "-O0 -fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
+limit: null
+start_from: 0
+debug: false
+shuffle: false
+n_jobs: 70
+save_filtered_results: true
