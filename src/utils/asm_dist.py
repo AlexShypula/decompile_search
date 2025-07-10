@@ -175,11 +175,14 @@ def canonicalize_assembly(asm_text, func_name=None):
     return result
 
 
-def calculate_normalized_edit_distance(asm1, asm2, func_name=None):
+def calculate_normalized_edit_distance_asm(asm1, asm2, func_name=None):
     """Calculate normalized edit distance between two assembly strings"""
     asm1 = canonicalize_assembly(asm1, func_name)
     asm2 = canonicalize_assembly(asm2, func_name)
-    return editdistance.eval(asm1, asm2) / max(len(asm1), len(asm2))
+    max_len = max(len(asm1), len(asm2))
+    if max_len == 0:
+        return 0.0
+    return editdistance.eval(asm1, asm2) / max_len
 
 
 
