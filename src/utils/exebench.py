@@ -17,6 +17,16 @@ import logging
 import traceback
 from src.utils.c_code_dist import calculate_normalized_edit_distance_c
 from src.utils.asm_dist import calculate_normalized_edit_distance_asm
+import resource
+import dotenv
+
+dotenv.load_dotenv()
+
+TMP_ROOT = os.environ.get("TMP_ROOT", "/tmp/")
+
+if not os.path.exists(TMP_ROOT):
+    os.makedirs(TMP_ROOT)
+    
 
 # Constants for include paths (mirroring notebook setup)
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
@@ -278,7 +288,7 @@ class CompileAndLinkAssembler:
     @contextlib.contextmanager
     def _get_tmp_path(self, content=None, suffix=None, delete=True):
         """Create a temporary file with optional content."""
-        fd, path_str = tempfile.mkstemp(suffix=suffix)
+        fd, path_str = tempfile.mkstemp(suffix=suffix, dir=TMP_ROOT)
         os.close(fd)
 
         try:
@@ -424,6 +434,7 @@ class ExebenchEvaluator:
         self.func_name = exebench_row.get("fname")
 
         # Store data for both types
+        # import pdb; pdb.set_trace()
         self.synthetic = {
             "deps": exebench_row.get("synth_deps"),
             "io_pairs": exebench_row.get("synth_io_pairs"),
@@ -457,7 +468,7 @@ class ExebenchEvaluator:
         # Cache for compiled executables
         self._reference_exe_cache = ReferenceCache()
         self._decompiled_exe_cache = DecompiledCache()
-        # Cache for test case outputs
+        # Cache for test case outputs+
         self._reference_tc_cache = ReferenceCache()
         self._decompiled_tc_cache = DecompiledCache()
 
@@ -512,7 +523,8 @@ class ExebenchEvaluator:
 
         results = {}
         
-                # Process each data type if available
+        # Process each data type if available
+        # import pdb; pdb.set_trace()
         data_types_to_process = []
         if data_type in ["synthetic", "both"] and self.synthetic["available"]:
             data_types_to_process.append(("synthetic", True))
@@ -680,7 +692,8 @@ class ExebenchEvaluator:
         data_dict = self.synthetic if is_synthetic else self.real
         
         # Create a temporary directory for compilation artifacts
-        output_dir = tempfile.mkdtemp(prefix="decompile_")
+        # output_dir = tempfile.mkdtemp(prefix="decompile_")
+        output_dir = tempfile.mkdtemp(prefix="decompile_", dir=TMP_ROOT)
         os.chmod(output_dir, 0o755)
         self._temp_dirs.append(output_dir)
         
@@ -743,27 +756,32 @@ class ExebenchEvaluator:
             
             # Compile implementation to object file
             impl_obj_path = os.path.join(output_dir, "impl.o")
-            impl_cmd = f"gcc -c -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
+            # Refactored: use list for command and shell=False
+            # impl_cmd = f"gcc -c -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
+            impl_cmd = ["gcc", "-c", "-fcommon"] + flags.split() + include_paths.split() + ["-o", impl_obj_path, impl_file_path]
             try:
-                subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+                subprocess.run(impl_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (impl.o)")
             
             # Compile wrapper to object file
             # pytest.set_trace()
             wrapper_obj_path = os.path.join(output_dir, "wrapper.o")
-            wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
+            # Refactored: use list for command and shell=False
+            # wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
+            wrapper_cmd = ["g++", "-c", "-fpermissive", "-fcommon"] + flags.split() + include_paths.split() + ["-o", wrapper_obj_path, wrapper_file_path]
             try:
-                subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+                subprocess.run(wrapper_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (wrapper.o)")
             
             # Step 4: Link object files
             executable_path = os.path.join(output_dir, "executable")
+            # Refactored: use list for command and shell=False
             # link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
-            link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path}  {impl_obj_path} {wrapper_obj_path}"
+            link_cmd = ["g++", "-fpermissive", "-fcommon"] + flags.split() + ["-o", executable_path, impl_obj_path, wrapper_obj_path]
             try:
-                subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+                subprocess.run(link_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Linking timed out after {compile_timeout} seconds for function '{self.func_name}'")
             
@@ -815,6 +833,7 @@ class ExebenchEvaluator:
         except Exception as e:
             logger.error(
                 f"Unexpected error during decompiled function compilation for '{self.func_name}': "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
                 f"{e} ({type(e).__name__}) "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
                 f"flags={compiler_flags}, output_dir={output_dir})"
@@ -1604,20 +1623,49 @@ int main() {{
         # Create output file path
         output_path = input_path.replace(".json", "-out.json")
 
+        # Resource limits from environment variables (with sensible defaults)
+        max_mem_mb = int(os.environ.get("EXEBENCH_MAX_MEM_MB", 50))  # 50 MB default
+        max_mem_bytes = max_mem_mb * 1024 * 1024
+        max_cpu_seconds = int(os.environ.get("EXEBENCH_MAX_CPU_SEC", 20))  # 20 seconds CPU time
+        max_nproc = int(os.environ.get("EXEBENCH_MAX_NPROC", 5))  # 5 processes
+
+        import signal
+
+        def set_limits():
+            # Set memory limit
+            resource.setrlimit(resource.RLIMIT_AS, (max_mem_bytes, max_mem_bytes))
+            # Set CPU time limit
+            resource.setrlimit(resource.RLIMIT_CPU, (max_cpu_seconds, max_cpu_seconds))
+            # Set number of processes limit
+            resource.setrlimit(resource.RLIMIT_NPROC, (max_nproc, max_nproc))
+            # Start new process group
+            os.setsid()
+
         try:
             # Run the executable
-            cmd = f"{executable} {input_path} {output_path}"
+            cmd = [str(executable), str(input_path), str(output_path)]
+            process = None
             try:
-                subprocess.run(
+                process = subprocess.Popen(
                     cmd,
-                    shell=True,
-                    check=True,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    timeout=run_timeout,
+                    preexec_fn=set_limits,
                 )
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"Test case execution timed out after {run_timeout} seconds for function '{self.func_name}'")
+                try:
+                    stdout, stderr = process.communicate(timeout=run_timeout)
+                except subprocess.TimeoutExpired:
+                    # Kill the whole process group
+                    if process and process.pid:
+                        try:
+                            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                        except Exception as kill_exc:
+                            logger.error(f"Failed to kill process group: {kill_exc}")
+                    raise TimeoutError(f"Test case execution timed out after {run_timeout} seconds for function '{self.func_name}'")
+                if process.returncode != 0:
+                    raise RuntimeError(f"Test case process failed with return code {process.returncode}.\nstdout: {stdout.decode('utf-8')}\nstderr: {stderr.decode('utf-8')}")
+            except Exception as e:
+                raise  # Will be caught below
 
             # Read the output
             with open(output_path, "r") as f:
