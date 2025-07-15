@@ -3,11 +3,11 @@ import subprocess
 import editdistance
 
 
-def format_clang(code):
-    """Format C code using clang-format with LLVM style"""
+def format_clang(code, timeout=10):
+    """Format C code using clang-format with LLVM style, with timeout"""
     try:
         result = subprocess.run(['clang-format', '--style=LLVM'], 
-                              input=code, text=True, capture_output=True)
+                              input=code, text=True, capture_output=True, timeout=timeout)
         if result.returncode == 0:
             return result.stdout
         else:
@@ -15,6 +15,9 @@ def format_clang(code):
             return code
     except FileNotFoundError:
         # If clang-format is not available, return original code
+        return code
+    except subprocess.TimeoutExpired:
+        # If clang-format times out, return original code
         return code
 
 
@@ -53,7 +56,7 @@ def normalize_whitespace(code):
     return '\n'.join(normalized_lines)
 
 
-def canonicalize_c_code(code, use_clang_format=True):
+def canonicalize_c_code(code, use_clang_format=True, clang_format_timeout=10):
     """Canonicalize C code for comparison"""
     result = code
     
@@ -62,7 +65,7 @@ def canonicalize_c_code(code, use_clang_format=True):
     
     # Then let clang-format do the heavy lifting
     if use_clang_format:
-        result = format_clang(result)
+        result = format_clang(result, timeout=clang_format_timeout)
     else:
         # Only do minimal whitespace normalization if clang-format not available
         result = normalize_whitespace(result)
