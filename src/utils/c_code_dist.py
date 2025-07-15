@@ -3,7 +3,7 @@ import subprocess
 import editdistance
 
 
-def format_clang(code, timeout=10):
+def format_clang(code, timeout=30):
     """Format C code using clang-format with LLVM style, with timeout"""
     try:
         result = subprocess.run(['clang-format', '--style=LLVM'], 
