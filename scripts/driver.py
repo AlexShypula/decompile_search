@@ -64,11 +64,14 @@ def process_single_row(row_data):
         "constructor_success": False,
         "compile_for_decompile_success": False,
         "decompile_success": False,
+        "strip_decompile_success": False,
         "disassembly_success": False,
         "reference_output_success": False,
         "constructor_error": None,
         "compile_for_decompile_error": None,
+        "strip_compile_for_decompile_error": None,
         "decompile_error": None,
+        "strip_decompile_error": None,
         "disassembly_error": None,
         "reference_output_error": None,
         "fname": row.get("fname", "unknown"),
@@ -76,8 +79,11 @@ def process_single_row(row_data):
         "processed_at": time.time(),
         "overall_success": False,
         "decompile": None,
+        "strip_decompile": None,
+        "function_code_bytes": None,
         "disassembly": None,
         "reference_output": None,
+        "function_range": None,
     }
     logger = logging.getLogger(f"worker_{mp.current_process().name}")
     try:
@@ -93,6 +99,7 @@ def process_single_row(row_data):
             all_results["constructor_error"] = str(e)
             logger.error(f"Constructor failed for {all_results['fname']}: {e}")
             return all_results
+        # unstripped binary
         binary_path = None
         try:
             start_time = time.perf_counter()
@@ -100,6 +107,7 @@ def process_single_row(row_data):
             end_time = time.perf_counter()
             all_results["compile_for_decompile_time"] = end_time - start_time
             all_results["compile_for_decompile_success"] = True
+            all_results["function_range"] = ee.get_range(executable=binary_path)
             logger.debug(f"Compile for decompilation succeeded for {all_results['fname']}")
         except Exception as e:
             all_results["compile_for_decompile_error"] = str(e)
@@ -107,27 +115,60 @@ def process_single_row(row_data):
         if binary_path is not None:
             try:
                 start_time = time.perf_counter()
-                decompile = ee.decompile_exebench_function(binary_path)
+                decompile = ee.decompile_exebench_function(binary_path, function_address=all_results["function_range"]['start'])
                 end_time = time.perf_counter()
                 all_results["decompile_time"] = end_time - start_time
                 all_results["decompile"] = decompile
+                assert len(decompile["source"]) > 3, "Decompiled source is too short"
                 all_results["decompile_success"] = True
                 logger.debug(f"Decompilation succeeded for {all_results['fname']}")
             except Exception as e:
                 all_results["decompile_error"] = str(e)
                 logger.error(f"Decompilation failed for {all_results['fname']}: {e}")
-        if binary_path is not None:
+        if binary_path is not None and all_results.get("function_range"):
             try:
                 start_time = time.perf_counter()
-                disassembly = ee.get_disassembly(executable=binary_path)
+                disassembly = ee.get_disassembly_by_range(executable=binary_path, func_range=all_results["function_range"])
                 end_time = time.perf_counter()
                 all_results["disassembly_time"] = end_time - start_time
                 all_results["disassembly"] = disassembly
+                
+                # Get raw bytes and convert to JSON-serializable format
+                raw_bytes = ee.get_bytes_by_range(executable=binary_path, func_range=all_results["function_range"])
+                # Convert bytes to list of integers for JSON serialization
+                all_results["function_code_bytes"] = list(raw_bytes)
+                
                 all_results["disassembly_success"] = True
                 logger.debug(f"Disassembly succeeded for {all_results['fname']}")
             except Exception as e:
                 all_results["disassembly_error"] = str(e)
                 logger.error(f"Disassembly failed for {all_results['fname']}: {e}")
+        # stripped binary
+        stripped_binary_path = None
+        try:
+            start_time = time.perf_counter()
+            stripped_binary_path = ee.compile_for_decompilation(optimize_level="-O0", compiler_flags="-lm -pipe", strip=True)
+            end_time = time.perf_counter()
+            all_results["strip_compile_for_decompile_time"] = end_time - start_time
+            all_results["strip_compile_for_decompile_success"] = True
+            logger.debug(f"Strip compile for decompilation succeeded for {all_results['fname']}")
+        except Exception as e:
+            all_results["strip_compile_for_decompile_error"] = str(e)
+            logger.error(f"Strip compile for decompilation failed for {all_results['fname']}: {e}")
+        if stripped_binary_path is not None:
+            try:
+                start_time = time.perf_counter()
+                decompile = ee.decompile_exebench_function(stripped_binary_path, function_address=all_results["function_range"]['start'])
+                end_time = time.perf_counter()
+                all_results["strip_decompile_time"] = end_time - start_time
+                all_results["strip_decompile"] = decompile
+                assert len(decompile["source"]) > 3, "Strip decompiled source is too short"
+                all_results["strip_decompile_success"] = True
+                logger.debug(f"Strip decompilation succeeded for {all_results['fname']}")
+            except Exception as e:
+                all_results["strip_decompile_error"] = str(e)
+                logger.error(f"Strip decompilation failed for {all_results['fname']}: {e}")
+        # reference outputs
         try:
             start_time = time.perf_counter()
             reference_outputs = ee.get_reference_outputs(compiler_flags="-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe")
@@ -325,18 +366,13 @@ def main():
 
     split = args.split
     n = args.num_samples
-    output_prefix = args.output_prefix
     
     if args.output_prefix:
         jsonl_file = f"{args.output_prefix}.jsonl"
-        log_file = f"{args.output_prefix}.log"
-        csv_file = f"{args.output_prefix}.csv"
         successful_file = f"{args.output_prefix}_successful.jsonl"
         failed_file = f"{args.output_prefix}_failed.jsonl"
     else:
         jsonl_file = "results.jsonl"
-        log_file = "driver.log"
-        csv_file = "results.csv"
         successful_file = "successful.jsonl"
         failed_file = "failed.jsonl"
     

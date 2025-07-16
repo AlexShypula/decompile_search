@@ -57,7 +57,9 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     scikit-learn \
     seaborn \
     tqdm \
-    ghidrecomp
+    ghidrecomp \
+    editdistance
+
 
 # Set environment variables if needed
 ENV PYTHONPATH=/workspace:${PYTHONPATH}
