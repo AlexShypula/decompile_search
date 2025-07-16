@@ -510,7 +510,7 @@ class ExebenchEvaluator:
 
         results = {}
         
-                # Process each data type if available
+        # Process each data type if available
         data_types_to_process = []
         if data_type in ["synthetic", "both"] and self.synthetic["available"]:
             data_types_to_process.append(("synthetic", True))
@@ -769,7 +769,7 @@ class ExebenchEvaluator:
             os.chmod(executable_path, 0o755)
             
             logger.info(
-                f"Successfully compiled decompiled function '{self.func_name}' using separate compilation "
+                f"Successfully compiled function '{self.func_name}' using separate compilation "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
                 f"executable_path={executable_path})"
             )
@@ -778,7 +778,7 @@ class ExebenchEvaluator:
             
         except subprocess.CalledProcessError as e:
             logger.error(
-                f"Compilation failed for decompiled function '{self.func_name}': "
+                f"Separate compilation failed for function '{self.func_name}': "
                 f"Command '{e.cmd}' returned code {e.returncode}. "
                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
