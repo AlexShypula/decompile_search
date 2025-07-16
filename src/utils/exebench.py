@@ -2065,7 +2065,7 @@ int main() {{
         is_reference=True,
         func_def=None,
         compiler_flags=None,
-        executable=None,
+        binary_path=None,
     ) -> Dict[str, int]:
         """Get the start and end addresses of the function.
 
@@ -2075,13 +2075,13 @@ int main() {{
             is_reference: Whether to use reference implementation
             func_def: Function definition (required if is_reference=False)
             compiler_flags: Optional compiler flags
-            executable: Optional path to executable (overrides other parameters)
+            binary_path: Optional path to executable (overrides other parameters)
 
         Returns:
             Dictionary with 'start' and 'end' addresses (as integers)
         """
-        if executable is None:
-            executable = self._get_executable(
+        if binary_path is None:
+            binary_path = self._get_executable(
                 data_type=data_type,
                 test_case_idx=test_case_idx,
                 is_reference=is_reference,
@@ -2089,7 +2089,7 @@ int main() {{
                 compiler_flags=compiler_flags,
             )
 
-        return self._get_function_range(executable, self.func_name)
+        return self._get_function_range(binary_path, self.func_name)
 
     def _get_function_range(self, executable, func_name) -> Dict[str, int]:
         """Get the start and end addresses of a specific function.
@@ -2113,7 +2113,7 @@ int main() {{
                             addr = int(parts[0], 16)
                             size = int(parts[1], 16)
                             ghidra_start = addr
-                            ghidra_end = addr + size - 1
+                            ghidra_end = addr + size
                             return {'start': ghidra_start, 'end': ghidra_end}
         
         except Exception as e:
@@ -2160,6 +2160,14 @@ int main() {{
             )
 
         return stdout.decode("utf-8")
+
+    def get_disassembly(self, *args, **kwargs):
+        executable = self._get_executable(*args, **kwargs)
+        return self.get_disassembly_by_range(executable, func_range=self.get_range(*args, **kwargs))
+
+    def get_bytes(self, *args, **kwargs):
+        executable = self._get_executable(*args, **kwargs)
+        return self.get_bytes_by_range(executable, func_range=self.get_range(*args, **kwargs))
 
     def get_bytes_by_range(
         self,

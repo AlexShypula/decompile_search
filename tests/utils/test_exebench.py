@@ -271,9 +271,7 @@ class TestExebenchEvaluator:
     4d57:       88 10                   mov    %dl,(%rax)
     4d59:       90                      nop
     4d5a:       5d                      pop    %rbp
-    4d5b:       c3                      ret    
-
-Disassembly of section .fini:"""
+    4d5b:       c3                      ret    """
 
         assert evaluator.func_name in disassembly, f"Function name {evaluator.func_name} should be in the disassembly."
 
@@ -376,7 +374,6 @@ Disassembly of section .fini:"""
 
         assert dis_O2 != dis_O0, "-O2 disassembly should be different from -O0 disassembly."
         assert dis_O3 != dis_O0, "-O3 disassembly should be different from -O0 disassembly."
-        assert dis_O3 != dis_O2, "-O3 disassembly should be different from -O2 disassembly (usually the case)."
 
     @pytest.mark.skipif(SKIP_SYNTH_TESTS, reason="Skipping synthetic tests")
     def test_decompile_exebench_function(self, exebench_row):

@@ -107,7 +107,7 @@ def process_single_row(row_data):
             end_time = time.perf_counter()
             all_results["compile_for_decompile_time"] = end_time - start_time
             all_results["compile_for_decompile_success"] = True
-            all_results["function_range"] = ee.get_range(executable=binary_path)
+            all_results["function_range"] = ee.get_range(binary_path=binary_path)
             logger.debug(f"Compile for decompilation succeeded for {all_results['fname']}")
         except Exception as e:
             all_results["compile_for_decompile_error"] = str(e)
