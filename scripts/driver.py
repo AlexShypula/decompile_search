@@ -354,6 +354,8 @@ def main():
                         help='Output file to save results as CSV (optional)')
     parser.add_argument('--resume', action='store_true',
                         help='Resume processing from existing results')
+    parser.add_argument('--skip', type=int, default=0,
+                        help='Number of samples to skip from the beginning (default: 0)')
     
     args = parser.parse_args()
     
@@ -362,7 +364,7 @@ def main():
     setup_logging(debug=args.debug, log_file=log_file_path)
     
     logger = logging.getLogger(__name__)
-    logger.info(f"Starting driver with split={args.split}, n={args.num_samples}, debug={args.debug}, shuffle={args.shuffle}, num_proc={args.num_proc}")
+    logger.info(f"Starting driver with split={args.split}, n={args.num_samples}, debug={args.debug}, shuffle={args.shuffle}, num_proc={args.num_proc}, skip={args.skip}")
 
     split = args.split
     n = args.num_samples
@@ -384,6 +386,11 @@ def main():
     if args.shuffle:
         logger.info("Shuffling dataset")
         dataset = dataset.shuffle(seed=seed)
+    
+    # Apply skip first, then select n samples
+    if args.skip > 0:
+        logger.info(f"Skipping first {args.skip} samples")
+        dataset = dataset.select(range(args.skip, len(dataset)))
         
     if n is not None and n > 0:
         dataset = dataset.select(range(n))
