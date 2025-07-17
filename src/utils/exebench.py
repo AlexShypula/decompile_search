@@ -1049,6 +1049,11 @@ class ExebenchEvaluator:
 
         # Get function definition and other components
         func_def = self.func_def
+        
+        # Apply preprocessing to function definition
+        func_def = remove_static_from_functions(func_def)
+        func_def = no_inline(func_def)
+        
         deps = self.synthetic["deps"] if data_type == "synthetic" else self.real["deps"]
         dummy_funcs = (
             self.synthetic["io_pairs"]["dummy_funcs"][0]
