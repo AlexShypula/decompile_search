@@ -725,7 +725,7 @@ class ExebenchEvaluator:
 // Decompiled function implementation
 {cleaned_decompiled_func}
 """
-            logger.debug(f"Compiling decompiled implementation: {impl_str}")
+            logger.debug(f"Compiling implementation: {impl_str}")
             with open(impl_file_path, "w") as f:
                 f.write(impl_str)
             
@@ -1068,7 +1068,7 @@ class ExebenchEvaluator:
             if isinstance(compiler_flags, str):
                 merged_flags = f"{optimize_level} {compiler_flags}"
             elif isinstance(compiler_flags, list):
-                merged_flags = [optimize_level] + compiler_flags
+                merged_flags = " ".join([optimize_level] + compiler_flags)
             else:
                 merged_flags = optimize_level
         else:
