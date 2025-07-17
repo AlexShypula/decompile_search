@@ -1053,6 +1053,7 @@ class ExebenchEvaluator:
         # Apply preprocessing to function definition
         func_def = remove_static_from_functions(func_def)
         func_def = no_inline(func_def)
+        func_def = avoid_builtin_conflicts_func_def(func_def, self.func_name)
         
         deps = self.synthetic["deps"] if data_type == "synthetic" else self.real["deps"]
         dummy_funcs = (
@@ -1062,6 +1063,9 @@ class ExebenchEvaluator:
         )
         dummy_funcs = "" if dummy_funcs is None else dummy_funcs
         deps = "" if deps is None else deps
+        
+        # Apply builtin conflict avoidance to dependencies
+        deps = avoid_builtin_conflicts_cdeps(deps)
 
         # Merge compiler flags with optimization level
         if compiler_flags:
@@ -1110,7 +1114,7 @@ int main() {{
             # Compile the file
             exe_path = os.path.join(output_dir, "decompile_target")
             include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
-            cmd = f"gcc {merged_flags} -fpermissive -fcommon {include_paths} -o {exe_path} {temp_file_path}"
+            cmd = f"gcc {merged_flags} -fcommon {include_paths} -o {exe_path} {temp_file_path}"
 
             try:
                 process = subprocess.run(
