@@ -171,7 +171,7 @@ def process_single_row(row_data):
         # reference outputs
         try:
             start_time = time.perf_counter()
-            reference_outputs = ee.get_reference_outputs(compiler_flags="-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe")
+            reference_outputs = ee.get_reference_outputs(compiler_flags="-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe", check=True)
             end_time = time.perf_counter()
             all_results["reference_output_total_time"] = end_time - start_time
             compilation_time = reference_outputs.get("compilation_time", 0)
