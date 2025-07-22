@@ -68,7 +68,8 @@ BUILTIN_FUNCTIONS = {
     'perror', 'remove', 'rename', 'tmpfile', 'tmpnam',
     
     # Memory allocation (from stdlib.h)
-    'malloc', 'calloc', 'realloc', 'free', 'aligned_alloc',
+    # ejs: These seem to be assumed to be builtin
+    #'malloc', 'calloc', 'realloc', 'free', 'aligned_alloc',
     
     # Math functions (from math.h)
     'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
@@ -92,43 +93,38 @@ BUILTIN_FUNCTIONS = {
     'asctime', 'ctime', 'timespec_get'
 }    
 
-def avoid_builtin_conflicts_cdeps(c_deps_content):
+def avoid_builtin_conflicts_name(name):
+    if name in BUILTIN_FUNCTIONS:
+        return f'{name}__bench'
+    else:
+        return name
+
+def avoid_builtin_conflicts_content(content):
     """
-    Rename built-in function declarations in c_deps content to avoid conflicts.
+    Rename built-in function references in content to avoid conflicts.
+    
+    This is a helper function that applies builtin conflict avoidance to any code content.
     
     Args:
-        c_deps_content (str): The c_deps.c file content with forward declarations
+        content (str): The code content to process
         
     Returns:
-        str: Modified content with renamed function declarations
+        str: Modified content with renamed function references
     """
+    if not content:
+        return content
+        
+    modified_content = content
     
     for builtin in BUILTIN_FUNCTIONS:
-        # Replace function declarations: int /*<<< orphan*/ memcpy (...) -> memcpy_dummy (...)
-        c_deps_content = re.sub(
+        # Replace function references: builtin(...) -> builtin__bench(...)
+        modified_content = re.sub(
             rf'\b{builtin}\s*\(',
-            f'{builtin}__bench(',
-            c_deps_content
+            f'{avoid_builtin_conflicts_name(builtin)}(',
+            modified_content
         )
     
-    return c_deps_content
-
-def avoid_builtin_conflicts_func_def(func_def, func_name):
-    """
-    Rename built-in function declarations in func_def to avoid conflicts.
-    
-    Args:
-        func_def (str): The function definition with forward declarations
-        
-    Returns:
-        str: Modified content with renamed function declarations
-    """
-
-    # only replace if the function name is a conflict
-    if func_name in BUILTIN_FUNCTIONS:
-        # replace the function name with the dummy function name
-        func_def = re.sub(rf'\b{func_name}\s*\(', f'{func_name}__bench(', func_def)
-    return func_def
+    return modified_content
 
 
 
@@ -535,7 +531,7 @@ class ExebenchEvaluator:
                 #     self.synthetic["exe_wrapper"],
                 #     compiler_flags,
                 # )
-                executable_path = self._compile_decompiled_separate_asm(
+                executable_path = self._compile_separate_asm(
                     decompiled_func=func_def,
                     is_synthetic=is_synthetic,
                     dummy_func_idx=dummy_func_idx,
@@ -822,7 +818,7 @@ class ExebenchEvaluator:
                 shutil.rmtree(output_dir)
             raise RuntimeError(f"Failed to compile decompiled function: {e}") from e
         
-    def _compile_decompiled_separate_asm(
+    def _compile_separate_asm(
         self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT
     ) -> Path:
         """Helper method to compile decompiled function using separate compilation and linking.
@@ -841,7 +837,7 @@ class ExebenchEvaluator:
         """
         
         decompiled_func = no_inline(decompiled_func)
-        decompiled_func = avoid_builtin_conflicts_func_def(decompiled_func, self.func_name)
+        decompiled_func = avoid_builtin_conflicts_content(decompiled_func)
         # Select data source
         data_dict = self.synthetic if is_synthetic else self.real
         
@@ -856,11 +852,12 @@ class ExebenchEvaluator:
             # Extract components
             deps = data_dict["deps"]
             deps = deps if deps else "" ## sometimes deps is None
-            deps = avoid_builtin_conflicts_cdeps(deps)
+            deps = avoid_builtin_conflicts_content(deps)
             dummy_func = data_dict["io_pairs"]["dummy_funcs"][dummy_func_idx]
             dummy_func = dummy_func if dummy_func else "" ## sometimes dummy_func is None
+            dummy_func = avoid_builtin_conflicts_content(dummy_func)
             func_signature = self.func_head_types
-            func_signature = avoid_builtin_conflicts_cdeps(func_signature)
+            func_signature = avoid_builtin_conflicts_content(func_signature)
             wrapper = data_dict["exe_wrapper"]
             
             # Step 1: Create the c_deps.c file 
@@ -901,7 +898,7 @@ class ExebenchEvaluator:
 // Forward declarations and type definitions
 {deps}
 
-// Decompiled function implementation
+// Function implementation
 {decompiled_func}
 """
             logger.debug(f"Compiling decompiled implementation: {impl_str}")
@@ -947,8 +944,8 @@ class ExebenchEvaluator:
             # Step 7: Make executable
             os.chmod(executable_path, 0o755)
                 
-            logger.info(
-                f"Successfully compiled decompiled function '{self.func_name}' using separate compilation "
+            logger.debug(
+                f"Successfully compiled function '{self.func_name}' using separate compilation "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
                 f"executable_path={executable_path})"
             )
@@ -957,7 +954,7 @@ class ExebenchEvaluator:
             
         except subprocess.CalledProcessError as e:
             logger.error(
-                f"Compilation failed for decompiled function '{self.func_name}': "
+                f"Compilation failed for function '{self.func_name}': "
                 f"Command '{e.cmd}' returned code {e.returncode}. "
                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
@@ -1053,8 +1050,8 @@ class ExebenchEvaluator:
         # Apply preprocessing to function definition
         func_def = remove_static_from_functions(func_def)
         func_def = no_inline(func_def)
-        func_def = avoid_builtin_conflicts_func_def(func_def, self.func_name)
-        
+        func_def = avoid_builtin_conflicts_content(func_def)
+
         deps = self.synthetic["deps"] if data_type == "synthetic" else self.real["deps"]
         dummy_funcs = (
             self.synthetic["io_pairs"]["dummy_funcs"][0]
@@ -1064,8 +1061,9 @@ class ExebenchEvaluator:
         dummy_funcs = "" if dummy_funcs is None else dummy_funcs
         deps = "" if deps is None else deps
         
-        # Apply builtin conflict avoidance to dependencies
-        deps = avoid_builtin_conflicts_cdeps(deps)
+        # Apply builtin conflict avoidance to dependencies and dummy functions
+        deps = avoid_builtin_conflicts_content(deps)
+        dummy_funcs = avoid_builtin_conflicts_content(dummy_funcs)
 
         # Merge compiler flags with optimization level
         if compiler_flags:
@@ -1220,7 +1218,7 @@ int main() {{
         # Add 0x100000 to make addresses compatible with Ghidra
         ghidra_address = function_address + 0x100000
 
-        logger.info(
+        logger.debug(
             f"Starting binary decompilation for '{self.func_name}' at address '{function_address}' "
             f"(adjusted to {ghidra_address} for Ghidra compatibility, binary_path={binary_path})"
         )
@@ -1298,7 +1296,7 @@ int main() {{
                 # Store the source content directly without regex extraction
                 result["source"] = content
                 
-                logger.info(
+                logger.debug(
                     f"Successfully completed binary decompilation for '{self.func_name}' at address '{function_address}' "
                     f"(adjusted to {ghidra_address} for Ghidra, binary_path={binary_path}, header_length={len(result['header'])}, "
                     f"source_length={len(result['source'])})"
@@ -2098,7 +2096,10 @@ int main() {{
                 compiler_flags=compiler_flags,
             )
 
-        return self._get_function_range(binary_path, self.func_name)
+        # adjust to avoid builtins
+        func_name = avoid_builtin_conflicts_name(self.func_name)
+
+        return self._get_function_range(binary_path, func_name)
 
     def _get_function_range(self, executable, func_name) -> Dict[str, int]:
         """Get the start and end addresses of a specific function.
