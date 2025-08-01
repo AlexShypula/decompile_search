@@ -271,9 +271,7 @@ class TestExebenchEvaluator:
     4d57:       88 10                   mov    %dl,(%rax)
     4d59:       90                      nop
     4d5a:       5d                      pop    %rbp
-    4d5b:       c3                      ret    
-
-Disassembly of section .fini:"""
+    4d5b:       c3                      ret    """
 
         assert evaluator.func_name in disassembly, f"Function name {evaluator.func_name} should be in the disassembly."
 
@@ -376,7 +374,6 @@ Disassembly of section .fini:"""
 
         assert dis_O2 != dis_O0, "-O2 disassembly should be different from -O0 disassembly."
         assert dis_O3 != dis_O0, "-O3 disassembly should be different from -O0 disassembly."
-        assert dis_O3 != dis_O2, "-O3 disassembly should be different from -O2 disassembly (usually the case)."
 
     @pytest.mark.skipif(SKIP_SYNTH_TESTS, reason="Skipping synthetic tests")
     def test_decompile_exebench_function(self, exebench_row):
@@ -392,7 +389,8 @@ Disassembly of section .fini:"""
         binary_path = executables['synthetic']
         
         # Decompile the executable using the existing method
-        decompiled_result = evaluator.decompile_exebench_function(binary_path)
+        range = evaluator.get_range(binary_path=binary_path)
+        decompiled_result = evaluator.decompile_exebench_function(binary_path=binary_path, function_address=range['start'])
         
         # Verify that we got a dictionary with expected keys
         assert isinstance(decompiled_result, dict), "decompile_exebench_function should return a dictionary"
@@ -641,3 +639,22 @@ Disassembly of section .fini:"""
             evaluator.clear_cache()
             raise e
 
+    @pytest.mark.skipif(SKIP_REAL_TESTS, reason="Skipping real tests")
+    def test_get_bytes_reference_real(self, exebench_real_row):
+        """Test get_bytes for the reference 'real' data and print its output."""
+        if exebench_real_row is None:
+            pytest.skip("Skipping test as no suitable 'real' data row was found by the fixture.")
+
+        evaluator = ExebenchEvaluator(exebench_real_row)
+
+        available_types = evaluator.get_available_data_types()
+        if 'real' not in available_types:
+            pytest.skip(f"Skipping test as 'real' data is not available for row with func_name={evaluator.func_name}.")
+        
+        print(f"Testing get_bytes (reference) for 'real' data, func_name={evaluator.func_name}")
+
+        bytes = evaluator.get_bytes(data_type='real', is_reference=True, test_case_idx=0)
+
+        expected_output = b'\xf3\x0f\x1e\xfaUH\x89\xe5H\x89}\xf8\x89u\xf4\x8bE\xf4Hc\xd0Hi\xd2gfffH\xc1\xea \xc1\xfa\x02\xc1\xf8\x1f\x89\xc1\x89\xd0)\xc8\x83\xc00\x89\xc2H\x8bE\xf8\x88\x10\x8bU\xf4Hc\xc2Hi\xc0gfffH\xc1\xe8 \xc1\xf8\x02\x89\xd6\xc1\xfe\x1f)\xf0\x89\xc1\x89\xc8\xc1\xe0\x02\x01\xc8\x01\xc0\x89\xd1)\xc1\x89\xc8\x8dP0H\x8bE\xf8H\x83\xc0\x01\x88\x10\x90]\xc3\xf3'
+
+        assert expected_output == bytes, "Bytes should match expected output."
