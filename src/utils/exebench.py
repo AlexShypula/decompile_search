@@ -1,5 +1,4 @@
 import os
-import json
 import math
 import tempfile
 import subprocess
@@ -17,8 +16,11 @@ import logging
 import traceback
 from src.utils.c_code_dist import calculate_normalized_edit_distance_c
 from src.utils.asm_dist import calculate_normalized_edit_distance_asm
+import json
 import resource
 import dotenv
+import shlex
+import shutil
 
 dotenv.load_dotenv()
 
@@ -37,6 +39,7 @@ DEFAULT_COMPILE_TIMEOUT = 30  # 30 seconds for compilation
 DEFAULT_RUN_TIMEOUT = 30       # 30 seconds for test execution
 DEFAULT_DECOMPILE_TIMEOUT = 300 # 5 minutes for decompilation (Ghidra can be slow)
 DEFAULT_DISASSEMBLE_TIMEOUT = 30 # 30 seconds for disassembly
+DEFAULT_CACHE_ROOT = "/workspaces/decompile_search/data/exebench_cache/"
 
 # Configure logger
 logger = logging.getLogger(__name__)
@@ -191,7 +194,80 @@ class DecompiledCache(GenericCache):
 
     def set(self, is_synthetic, flags, idx, value, func_def):
         self._set_value(True, is_synthetic, flags, idx, value, func_def)
+        
+        
+        
+class StorageCache: 
+    """Updated storage-based cache for binary files.
+    
+    Especially useful for storing object files for the harness + compiled reference executables. 
+    
+    """
 
+    def __init__(self, cache_root, exebench_row_path): 
+        self.cache_root = cache_root
+        if not os.path.exists(self.cache_root):
+            logger.warning(f"Cache root {self.cache_root} does not exist, creating it")
+            os.makedirs(self.cache_root)
+        self.exebench_row_path = exebench_row_path
+        self.cache_dir = self.make_dir()
+        if not os.path.exists(os.path.join(self.cache_dir, "cache.json")):
+            logger.debug(f"No cache.json found in {self.cache_dir}, creating new cache")
+            self.cache = {}
+        else: 
+            logger.debug(f"Loading cache from {self.cache_dir}")
+            with open(os.path.join(self.cache_dir, "cache.json"), "r") as f:
+                self.cache = json.load(f)
+                
+    def __len__(self): 
+        return len(self.cache)
+                
+    def _save_cache(self): 
+        logger.debug(f"Saving cache to {self.cache_dir}")
+        with open(os.path.join(self.cache_dir, "cache.json"), "w") as f:
+            json.dump(self.cache, f)
+            
+    def update_cache(self): 
+        self._save_cache()
+        
+    def make_dir(self): 
+        logger.debug(f"Making cache directory for {self.exebench_row_path}")
+        split_path = self.exebench_row_path.split("/")
+        first_two_dirs = "/".join(split_path[:2]) if len(split_path) > 2 else split_path[0]
+        remainder = "/".join(split_path[2:]).replace("/", "__")
+        row_dir = os.path.join(self.cache_root, first_two_dirs, remainder)
+        if not os.path.exists(row_dir):
+            logger.debug(f"Making cache directory for {self.exebench_row_path}")
+            os.makedirs(row_dir)
+        return row_dir
+        
+    def _make_key(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
+        key = f"synth={is_synthetic}_test_case_idx={test_case_idx}"
+        if flags:
+            key += f"_{flags}"
+        if func_def:
+            key += f"_{hash(func_def)}"
+        key += suffix
+        return key
+    
+    def cache_file(self, file_path, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
+        logger.debug(f"Caching file {file_path} for {self.exebench_row_path}")
+        key = self._make_key(is_synthetic, test_case_idx, flags, func_def, suffix)
+        file_dest = os.path.join(self.cache_dir, key)
+        shutil.copy(file_path, file_dest)
+        self.cache[key] = file_dest
+        self.update_cache()
+        
+    def get_file(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
+        logger.debug(f"Getting file for {self.exebench_row_path}")
+        key = self._make_key(is_synthetic, test_case_idx, flags, func_def, suffix)
+        file_path = self.cache.get(key)
+        if file_path:
+            logger.debug(f"Found file {file_path} for {self.exebench_row_path}")
+            return file_path
+        else: 
+            logger.debug(f"No file found for {self.exebench_row_path}")
+            return None
 
 class CompileAndLinkAssembler:
     """Class to compile and link code."""
@@ -422,7 +498,7 @@ def exebench_dict_to_dict(exebench_dict):
 class ExebenchEvaluator:
     """Evaluator for ExeBench data that handles both synthetic and real data."""
 
-    def __init__(self, exebench_row):
+    def __init__(self, exebench_row, cache_root = DEFAULT_CACHE_ROOT):
         """Initialize the evaluator with an ExeBench row.
 
         Args:
@@ -432,6 +508,10 @@ class ExebenchEvaluator:
         self.func_def = exebench_row.get("func_def")
         self.func_head_types = exebench_row.get("func_head_types")
         self.func_name = exebench_row.get("fname")
+        self.path = exebench_row.get("path")
+        self.cache_root = cache_root
+        self.exebench_row_path = exebench_row.get("path")
+            
 
         # Store data for both types
         # import pdb; pdb.set_trace()
@@ -474,6 +554,13 @@ class ExebenchEvaluator:
 
         # List to track temporary directories that need cleanup
         self._temp_dirs = []
+        
+        # Initialize cache
+        if self.cache_root: 
+            assert self.exebench_row_path is not None, f"exebench_row_path must be provided to initialize cache, this is stored in row['path'], the row is {self.row}"
+            self.storage_cache = StorageCache(self.cache_root, self.exebench_row_path)
+        else: 
+            self.storage_cache = None
 
     def get_available_data_types(self) -> List[str]:
         """Get the available data types for this row.
@@ -650,7 +737,7 @@ class ExebenchEvaluator:
             )
 
             if not executable_path:
-                executable_path = self._compile_decompiled_separate(
+                executable_path = self._compile_decompiled_separate_asm(
                     decompiled_func=decompiled_func,
                     is_synthetic=is_synthetic,
                     dummy_func_idx=dummy_func_idx,
@@ -884,37 +971,60 @@ class ExebenchEvaluator:
             func_signature = avoid_builtin_conflicts_cdeps(func_signature)
             wrapper = data_dict["exe_wrapper"]
             
-            # Step 1: Create the c_deps.c file 
-            c_deps_file_path = os.path.join(output_dir, "c_deps.c")
-            # extern {func_signature};
             
-            # if it doesn't start with extern, add it
-            if not re.search(r"^\s*extern\s+", func_signature):
-                func_signature = f"extern {func_signature}"
+            flags = compiler_flags or "-O0"
+            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
+            
+            if self.storage_cache is not None and (wrapper_object_file_path := self.storage_cache.get_file(is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = ".o")):
+                logger.info(f"Found cached object files for {self.exebench_row_path}")
+            
+            else: 
             
             
-            c_deps_str = f"""
-// Forward declarations and type definitions
-{deps}
+                # Step 1: Create the c_deps.c file 
+                c_deps_file_path = os.path.join(output_dir, "c_deps.c")
+                # extern {func_signature};
+                
+                # if it doesn't start with extern, add it
+                if not re.search(r"^\s*extern\s+", func_signature):
+                    func_signature = f"extern {func_signature}"
+                
+                
+                c_deps_str = f"""
+    // Forward declarations and type definitions
+    {deps}
 
-// Dummy function implementations
-{dummy_func}
+    // Dummy function implementations
+    {dummy_func}
 
-// Function declaration (correct signature)
-{func_signature}; 
-"""
-            with open(c_deps_file_path, "w") as f:
-                f.write(c_deps_str)
+    // Function declaration (correct signature)
+    {func_signature}; 
+    """
+                with open(c_deps_file_path, "w") as f:
+                    f.write(c_deps_str)
+                
+                # Step 2: Create wrapper file with correct function signature
+                wrapper_file_path = os.path.join(output_dir, "wrapper.cpp")
+                wrapper_str = re.sub(
+                        r'extern\s\"C\"\s\{\s.*\s\}', 'extern "C" \n{\n#include "' + c_deps_file_path + '"\n}\n',
+                        wrapper) # replace tmp path            
+                with open(wrapper_file_path, "w") as f:
+                    f.write(wrapper_str)
+                    
+                # Step 3: Compile the wrapper file to an object file
+                wrapper_object_file_path = os.path.join(output_dir, "wrapper.o")
+                wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_object_file_path} {wrapper_file_path}"
+                try:
+                    subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+                    if self.storage_cache is not None:
+                        self.storage_cache.cache_file(wrapper_object_file_path, is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = ".o")
+                        logger.info(f"Cached object file for {self.exebench_row_path} to {self.storage_cache.get_file(is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = '.o')}")
+                    
+                except subprocess.TimeoutExpired:
+                    raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (wrapper.o)")
+                
             
-            # Step 2: Create wrapper file with correct function signature
-            wrapper_file_path = os.path.join(output_dir, "wrapper.cpp")
-            wrapper_str = re.sub(
-                    r'extern\s\"C\"\s\{\s.*\s\}', 'extern "C" \n{\n#include "' + c_deps_file_path + '"\n}\n',
-                    wrapper) # replace tmp path            
-            with open(wrapper_file_path, "w") as f:
-                f.write(wrapper_str)
-            
-            # Step 3: Write the implementation file, compile, then obtain the assembly
+            # Step 4: Write the implementation file, compile, then obtain the assembly
             impl_file_path = os.path.join(output_dir, "impl.c")
             impl_asm_file_path = os.path.join(output_dir, "impl.s")
             
@@ -929,11 +1039,8 @@ class ExebenchEvaluator:
             with open(impl_file_path, "w") as f:
                 f.write(impl_str)
             
-            # Step 3: Compile both files to object files
-            flags = compiler_flags or "-O0"
-            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
             
-            # Step 4: Compile the implementation file to assembly
+            # Step 5: Compile the implementation file to assembly
             impl_cmd = f"gcc -S -fcommon {flags} -o {impl_asm_file_path} {impl_file_path}"
             try:
                 assert os.path.exists(impl_file_path), f"Implementation file {impl_file_path} does not exist"
@@ -941,7 +1048,7 @@ class ExebenchEvaluator:
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Assembly compilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
             
-            # Step 5: Modify the assembly to make the function globally visible
+            # Step 6: Modify the assembly to make the function globally visible
             with open(impl_asm_file_path, "r") as f:
                 impl_asm_str = f.read()
             
@@ -957,15 +1064,15 @@ class ExebenchEvaluator:
                 with open(impl_asm_file_path, "w") as f:
                     f.write(impl_asm_str)
             
-            # Step 6: Compile everything to an executable
+            # Step 8: Compile everything to an executable
             executable_path = os.path.join(output_dir, "executable")
-            link_cmd = f"g++ -fpermissive -fcommon {flags} {include_paths} -o {executable_path}  {impl_asm_file_path} {wrapper_file_path}"
+            link_cmd = f"g++ -fpermissive -fcommon {flags} {include_paths} -o {executable_path} {wrapper_object_file_path} {impl_asm_file_path}"
             try:
                 subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Final linking timed out after {compile_timeout} seconds for function '{self.func_name}'")
             
-            # Step 7: Make executable
+            # Step 9: Make executable
             os.chmod(executable_path, 0o755)
                 
             logger.info(
