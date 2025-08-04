@@ -153,47 +153,63 @@ class GenericCache:
     def __init__(self):
         self.cache = {}
 
-    def make_key(self, is_reference, is_synthetic, flags, idx, func_def=None):
-        hashed_func_def = hash(func_def) if func_def else None
-        return f"{is_reference}_{is_synthetic}_{flags}_{idx}_{hashed_func_def}"
+    def make_key(self, is_reference, is_synthetic, flags, idx=None, func_def=None, deps=None, dummy_func=None):
+        ## there may be duplicates for deps / dummy_func; so we can optimize by merging these 
+        func_def = func_def if func_def else ""
+        deps = deps if deps else ""
+        dummy_func = dummy_func if dummy_func else ""
+        hashed_func_deps_dummy = hash(f"{func_def}_{deps}_{dummy_func}")
+        key = f"{is_reference}_{is_synthetic}_{flags}_{hashed_func_deps_dummy}"
+        if idx:
+            key += f"_{idx}"
+        return key
 
-    def _get_value(self, is_reference, is_synthetic, flags, idx, func_def=None):
+    def _get_value(self, is_reference, is_synthetic, flags, idx, func_def=None, deps=None, dummy_func=None):
         return self.cache.get(
-            self.make_key(is_reference, is_synthetic, flags, idx, func_def)
+            self.make_key(is_reference, is_synthetic, flags, idx, func_def, deps, dummy_func)
         )
 
-    def _set_value(self, is_reference, is_synthetic, flags, idx, value, func_def=None):
-        self.cache[self.make_key(is_reference, is_synthetic, flags, idx, func_def)] = (
+    def _set_value(self, is_reference, is_synthetic, flags, idx, value, func_def=None, deps=None, dummy_func=None):
+        self.cache[self.make_key(is_reference, is_synthetic, flags, idx, func_def, deps, dummy_func)] = (
             value
         )
+        
+        
+## TODO Tomorrow
+# 1. make a binary cache
+# 2. make a test case cache
+# 3. share the binary and test case cache over all binaries, don't distinguish between reference / decompiled 
 
 
-class ReferenceCache(GenericCache):
-    """Cache for reference executables or test case outputs."""
+class TestCaseCache(GenericCache):
+    """Cache for  test case outputs."""
 
     def __init__(self):
         super().__init__()
 
     def get(self, is_synthetic, flags, idx, func_def=None):
-        # because it is reference, we shouldn't need to explicitly set the func_def
-        return self._get_value(False, is_synthetic, flags, idx, func_def=None)
+        return self._get_value(False, is_synthetic, flags, idx=idx, func_def=func_def, deps=None, dummy_func=None)
 
-    def set(self, is_synthetic, flags, idx, value, func_def=None):
-        # because it is reference, we shouldn't need to explicitly set the func_def
-        self._set_value(False, is_synthetic, flags, idx, value, func_def=None)
+    def set(self, is_synthetic, flags, idx, value, func_def=None): 
+        self._set_value(False, is_synthetic, flags, idx=idx, value=value, func_def=func_def, deps=None, dummy_func=None)
 
 
-class DecompiledCache(GenericCache):
-    """Cache for decompiled executables or test case outputs."""
+class BinaryCache(GenericCache):
+    """Cache for executables.
+    
+    As an optimization, we don't use the test case index, because its possible there are duplicate dummy funcs, so we can re-use 
+    the executable. The binary will be the same.... but the input via the test case input will be different.
+    
+    """
 
     def __init__(self):
         super().__init__()
 
-    def get(self, is_synthetic, flags, idx, func_def):
-        return self._get_value(True, is_synthetic, flags, idx, func_def)
+    def get(self, is_synthetic, flags, func_def=None, deps=None, dummy_func=None):
+        return self._get_value(True, is_synthetic, flags, idx=None, func_def=func_def, deps=deps, dummy_func=dummy_func)
 
-    def set(self, is_synthetic, flags, idx, value, func_def):
-        self._set_value(True, is_synthetic, flags, idx, value, func_def)
+    def set(self, is_synthetic, flags, value, func_def=None, deps=None, dummy_func=None):
+        self._set_value(True, is_synthetic, flags, idx=None, value=value, func_def=func_def, deps=deps, dummy_func=dummy_func)
         
         
         
@@ -546,11 +562,10 @@ class ExebenchEvaluator:
         self.compiler = CompileAndLinkAssembler()
 
         # Cache for compiled executables
-        self._reference_exe_cache = ReferenceCache()
-        self._decompiled_exe_cache = DecompiledCache()
+        self._exe_cache = BinaryCache()
+        self.exe_cache_hits = 0
         # Cache for test case outputs+
-        self._reference_tc_cache = ReferenceCache()
-        self._decompiled_tc_cache = DecompiledCache()
+        self._tc_cache = TestCaseCache()
 
         # List to track temporary directories that need cleanup
         self._temp_dirs = []
@@ -561,6 +576,11 @@ class ExebenchEvaluator:
             self.storage_cache = StorageCache(self.cache_root, self.exebench_row_path)
         else: 
             self.storage_cache = None
+        self.storage_cache_hits = 0
+        
+    def reset_cache_hits(self):
+        self.exe_cache_hits = 0
+        self.storage_cache_hits = 0
 
     def get_available_data_types(self) -> List[str]:
         """Get the available data types for this row.
@@ -600,13 +620,13 @@ class ExebenchEvaluator:
         # import pdb; pdb.set_trace()
         # For reference compilations, use the class's func_def
         if is_reference:
-            func_def = self.func_def
-            cache = self._reference_exe_cache
+            func_def = self.func_def    
         else:
             # For decompiled, ensure func_def is provided
             if func_def is None:
-                raise ValueError("func_def must be provided for decompiled compilation")
-            cache = self._decompiled_exe_cache
+                raise ValueError("func_def must be provided for compilation")
+        
+        cache = self._exe_cache
 
         results = {}
         
@@ -620,22 +640,19 @@ class ExebenchEvaluator:
 
         for dt_name, is_synthetic in data_types_to_process:
             # Check if already in cache
+            deps = self.synthetic["deps"] if is_synthetic else self.real["deps"]
+            dummy_func = self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx] if is_synthetic else self.real["io_pairs"]["dummy_funcs"][dummy_func_idx]
+            
             executable_path = cache.get(
                 is_synthetic=True,
                 flags=compiler_flags,
-                idx=dummy_func_idx,
-                func_def=func_def if not is_reference else None,
+                deps=deps,
+                dummy_func=dummy_func,
+                func_def=func_def
             )
+            
 
             if not executable_path:
-                # executable_path = self._compile_implementation(
-                #     self.synthetic["deps"],
-                #     self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx],
-                #     self.func_head_types,
-                #     func_def,
-                #     self.synthetic["exe_wrapper"],
-                #     compiler_flags,
-                # )
                 executable_path = self._compile_decompiled_separate_asm(
                     decompiled_func=func_def,
                     is_synthetic=is_synthetic,
@@ -644,21 +661,16 @@ class ExebenchEvaluator:
                     compile_timeout=compile_timeout,
                 )
                 # Add to cache
-                if is_reference:
-                    cache.set(
-                        is_synthetic=is_synthetic,
-                        flags=compiler_flags,
-                        idx=dummy_func_idx,
-                        value=executable_path,
-                    )
-                else:
-                    cache.set(
-                        is_synthetic=is_synthetic,
-                        flags=compiler_flags,
-                        idx=dummy_func_idx,
-                        value=executable_path,
-                        func_def=func_def,
-                    )
+                cache.set(
+                    is_synthetic=is_synthetic,
+                    flags=compiler_flags,
+                    deps=deps,
+                    dummy_func=dummy_func,
+                    value=executable_path,
+                    func_def=func_def,
+                )
+            else: 
+                self.exe_cache_hits += 1
 
             results[dt_name] = executable_path
 
@@ -717,7 +729,7 @@ class ExebenchEvaluator:
             f"func_def_length={len(decompiled_func) if decompiled_func else 0})"
         )
 
-        cache = self._decompiled_exe_cache
+        cache = self._exe_cache
         results = {}
 
         # Process each data type if available
@@ -728,12 +740,16 @@ class ExebenchEvaluator:
             data_types_to_process.append(("real", False))
 
         for dt_name, is_synthetic in data_types_to_process:
+            deps = self.synthetic["deps"] if is_synthetic else self.real["deps"]
+            dummy_func = self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx] if is_synthetic else self.real["io_pairs"]["dummy_funcs"][dummy_func_idx]
+            
             # Check if already in cache
             executable_path = cache.get(
                 is_synthetic=is_synthetic,
                 flags=compiler_flags,
-                idx=dummy_func_idx,
                 func_def=decompiled_func,
+                deps=deps,
+                dummy_func=dummy_func,
             )
 
             if not executable_path:
@@ -749,10 +765,13 @@ class ExebenchEvaluator:
                 cache.set(
                     is_synthetic=is_synthetic,
                     flags=compiler_flags,
-                    idx=dummy_func_idx,
                     value=executable_path,
                     func_def=decompiled_func,
+                    deps=deps,
+                    dummy_func=dummy_func,
                 )
+            else: 
+                self.exe_cache_hits += 1
 
             results[dt_name] = executable_path
 
@@ -977,10 +996,8 @@ class ExebenchEvaluator:
             
             if self.storage_cache is not None and (wrapper_object_file_path := self.storage_cache.get_file(is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = ".o")):
                 logger.info(f"Found cached object files for {self.exebench_row_path}")
-            
+                self.storage_cache_hits += 1
             else: 
-            
-            
                 # Step 1: Create the c_deps.c file 
                 c_deps_file_path = os.path.join(output_dir, "c_deps.c")
                 # extern {func_signature};
@@ -1012,8 +1029,10 @@ class ExebenchEvaluator:
                     f.write(wrapper_str)
                     
                 # Step 3: Compile the wrapper file to an object file
+                ## NOTE: currently we're overriding the flags with -O3, because the wrapper is not used for decompilation
+                ## So as a result, we're compiling the wrapper once optimized and we can re-use the optimized version later 
                 wrapper_object_file_path = os.path.join(output_dir, "wrapper.o")
-                wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_object_file_path} {wrapper_file_path}"
+                wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} -O3 {include_paths} -o {wrapper_object_file_path} {wrapper_file_path}"
                 try:
                     subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
                     if self.storage_cache is not None:
@@ -1184,6 +1203,8 @@ class ExebenchEvaluator:
         )
         dummy_funcs = "" if dummy_funcs is None else dummy_funcs
         deps = "" if deps is None else deps
+        
+        
 
         # Merge compiler flags with optimization level
         if compiler_flags:
@@ -1195,127 +1216,143 @@ class ExebenchEvaluator:
                 merged_flags = optimize_level
         else:
             merged_flags = optimize_level
+            
+        storage_suffix = f".for_decompilation.{optimize_level}.exe"
+            
+            
+        if self.storage_cache is not None and (exe_path := self.storage_cache.get_file(data_type, is_synthetic=False, compiler_flags=merged_flags, func_def=func_def, suffix = storage_suffix)):
+            logger.info(f"Found cached executable for {self.exebench_row_path}")
+        else:
 
-        # Instead of creating a completely new file with just the function, we'll use the
-        # _compile_implementation method which properly handles all dependencies
-        # This ensures that all required functions and symbols are linked correctly
-        # Prepare a minimal wrapper that skips the test harness but provides necessary dependencies
-        minimal_wrapper = f"""
-// Include all the dependencies and declarations
-{deps}
+            # Instead of creating a completely new file with just the function, we'll use the
+            # _compile_implementation method which properly handles all dependencies
+            # This ensures that all required functions and symbols are linked correctly
+            # Prepare a minimal wrapper that skips the test harness but provides necessary dependencies
+            minimal_wrapper = f"""
+    // Include all the dependencies and declarations
+    {deps}
 
-// Include dummy functions (needed for references like SCC_InitChannel)
-{dummy_funcs}
+    // Include dummy functions (needed for references like SCC_InitChannel)
+    {dummy_funcs}
 
-// Main function implementation
-{func_def}
+    // Main function implementation
+    {func_def}
 
-// Simple main function without test harness
-int main() {{
-    // Blank main for decompilation purposes
-    return 0;
-}}
-        """
+    // Simple main function without test harness
+    int main() {{
+        // Blank main for decompilation purposes
+        return 0;
+    }}
+            """
 
-        # Create a temporary directory for compilation
-        output_dir = tempfile.mkdtemp(prefix="decompile_")
-        temp_file_path = None  # Initialize to handle potential errors
-
-        try:
-            # Compile using standard compilation approach to handle all dependencies
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".c", delete=False
-            ) as temp_file:
-                temp_file_path = temp_file.name
-                temp_file.write(minimal_wrapper)
-
-            # Compile the file
-            exe_path = os.path.join(output_dir, "decompile_target")
-            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
-            cmd = f"gcc {merged_flags} -fpermissive -fcommon {include_paths} -o {exe_path} {temp_file_path}"
+            # Create a temporary directory for compilation
+            output_dir = tempfile.mkdtemp(prefix="decompile_")
+            temp_file_path = None  # Initialize to handle potential errors
 
             try:
-                process = subprocess.run(
-                    cmd,
-                    shell=True,
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=compile_timeout,
+                # Compile using standard compilation approach to handle all dependencies
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".c", delete=False
+                ) as temp_file:
+                    temp_file_path = temp_file.name
+                    temp_file.write(minimal_wrapper)
+
+                # Compile the file
+                exe_path = os.path.join(output_dir, "decompile_target")
+                include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
+                cmd = f"gcc {merged_flags} -fpermissive -fcommon {include_paths} -o {exe_path} {temp_file_path}"
+
+                try:
+                    process = subprocess.run(
+                        cmd,
+                        shell=True,
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=compile_timeout,
+                    )
+                except subprocess.TimeoutExpired:
+                    raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
+
+                # Strip debug symbols but keep the primary function symbol
+                # Disabled because we don't want to strip the stub functions either...
+                #strip_cmd = f"strip --keep-symbol={self.func_name} {exe_path}"
+                #subprocess.run(strip_cmd, shell=True, check=True)
+
+                # Make the executable file readable by the user
+                os.chmod(exe_path, 0o755)
+
+                # Clean up the temporary file
+                os.remove(temp_file_path)
+
+            except subprocess.CalledProcessError as e:
+                logger.error(
+                    f"Compilation failed for decompilation target '{self.func_name}': "
+                    f"Command '{e.cmd}' returned code {e.returncode}. "
+                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                    f"(data_type={data_type}, flags={compiler_flags}, "
+                    f"optimize_level={optimize_level}, output_dir={output_dir})"
+                    f"********* minimal_wrapper *********"
+                    f"{minimal_wrapper}"
                 )
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
+                # Clean up directory and temporary file in case of errors
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                    except OSError:
+                        pass
+                if os.path.exists(output_dir):
+                    shutil.rmtree(output_dir)
+                raise RuntimeError(
+                    f"Compilation failed for decompilation target '{self.func_name}': "
+                    f"Command '{e.cmd}' returned code {e.returncode}. "
+                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+                    f"********* minimal_wrapper *********"
+                    f"{minimal_wrapper}"
+                ) from e
+            except (OSError, IOError) as e:
+                logger.error(
+                    f"File system error during decompilation target compilation for '{self.func_name}': {e} "
+                    f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
+                    f"output_dir={output_dir}, temp_file={temp_file_path})"
+                )
+                # Clean up directory and temporary file in case of errors
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                    except OSError:
+                        pass
+                if os.path.exists(output_dir):
+                    shutil.rmtree(output_dir)
+                raise RuntimeError(f"File system error during compilation: {e}") from e
+            except Exception as e:
+                logger.error(
+                    f"Unexpected error during decompilation target compilation for '{self.func_name}': "
+                    f"{e} ({type(e).__name__}) "
+                    f"(data_type={data_type}, flags={compiler_flags}, "
+                    f"optimize_level={optimize_level}, output_dir={output_dir})"
+                )
+                # Clean up directory and temporary file in case of errors
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                    except OSError:
+                        pass
+                if os.path.exists(output_dir):
+                    shutil.rmtree(output_dir)
+                raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
 
-            # Strip debug symbols but keep the primary function symbol
-            # Disabled because we don't want to strip the stub functions either...
-            #strip_cmd = f"strip --keep-symbol={self.func_name} {exe_path}"
-            #subprocess.run(strip_cmd, shell=True, check=True)
-
-            # Make the executable file readable by the user
-            os.chmod(exe_path, 0o755)
-
-            # Clean up the temporary file
-            os.remove(temp_file_path)
-
-        except subprocess.CalledProcessError as e:
-            logger.error(
-                f"Compilation failed for decompilation target '{self.func_name}': "
-                f"Command '{e.cmd}' returned code {e.returncode}. "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
-                f"(data_type={data_type}, flags={compiler_flags}, "
-                f"optimize_level={optimize_level}, output_dir={output_dir})"
-                f"********* minimal_wrapper *********"
-                f"{minimal_wrapper}"
-            )
-            # Clean up directory and temporary file in case of errors
-            if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    pass
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(
-                f"Compilation failed for decompilation target '{self.func_name}': "
-                f"Command '{e.cmd}' returned code {e.returncode}. "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
-                f"********* minimal_wrapper *********"
-                f"{minimal_wrapper}"
-            ) from e
-        except (OSError, IOError) as e:
-            logger.error(
-                f"File system error during decompilation target compilation for '{self.func_name}': {e} "
-                f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
-                f"output_dir={output_dir}, temp_file={temp_file_path})"
-            )
-            # Clean up directory and temporary file in case of errors
-            if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    pass
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(f"File system error during compilation: {e}") from e
-        except Exception as e:
-            logger.error(
-                f"Unexpected error during decompilation target compilation for '{self.func_name}': "
-                f"{e} ({type(e).__name__}) "
-                f"(data_type={data_type}, flags={compiler_flags}, "
-                f"optimize_level={optimize_level}, output_dir={output_dir})"
-            )
-            # Clean up directory and temporary file in case of errors
-            if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    pass
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
-
-        # Track this directory for later cleanup
-        self._temp_dirs.append(output_dir)
+            # Track this directory for later cleanup
+            self._temp_dirs.append(output_dir)
+            
+            if self.storage_cache is not None:
+                self.storage_cache.cache_file(
+                    data_type=data_type,
+                    is_synthetic=False,
+                    compiler_flags=merged_flags,
+                    func_def=func_def,
+                    suffix = storage_suffix,
+                )
 
         return Path(exe_path)
 
@@ -1468,15 +1505,14 @@ int main() {{
             Dictionary mapping data type to output for this test case
         """
 
-        # import pdb; pdb.set_trace()
-        # Select the appropriate cache for test case outputs
         if is_reference:
-            tc_cache = self._reference_tc_cache
+            func_def = self.func_def
         else:
             # For decompiled, ensure func_def is provided
             if func_def is None:
                 raise ValueError("func_def must be provided for decompiled compilation")
-            tc_cache = self._decompiled_tc_cache
+
+        tc_cache = self._tc_cache
 
         results = {
         }
@@ -1498,7 +1534,7 @@ int main() {{
                 is_synthetic=is_synthetic,
                 flags=compiler_flags,
                 idx=test_case_idx,
-                func_def=func_def if not is_reference else None,
+                func_def=func_def
             )
 
             if cached_output:
@@ -1553,22 +1589,13 @@ int main() {{
             run_time += _run_time
 
             # Add to output cache
-            if is_reference:
-                tc_cache.set(
-                    is_synthetic=is_synthetic,
-                    flags=compiler_flags,
-                    idx=test_case_idx,
-                    value=output,
-                    func_def=None,  # Pass None for reference implementation
-                )
-            else:
-                tc_cache.set(
-                    is_synthetic=is_synthetic,
-                    flags=compiler_flags,
-                    idx=test_case_idx,
-                    value=output,
-                    func_def=func_def,
-                )
+            tc_cache.set(
+                is_synthetic=is_synthetic,
+                flags=compiler_flags,
+                idx=test_case_idx,
+                value=output,
+                func_def=func_def,
+            )
 
             results[dt] = output
 
@@ -1602,6 +1629,11 @@ int main() {{
             "run_time": 0,
             "compilation_failed": False,
             "run_failed": False,
+            "total_test_cases": 0,
+            "total_exe_cache_hits": 0,
+            "total_storage_cache_hits": 0,
+            "pct_exe_cache_hits": 0,
+            "pct_storage_cache_hits": 0,
         }
 
         # Determine which test cases to run for each data type
@@ -1648,10 +1680,20 @@ int main() {{
                 results["compilation_failed"] = results["compilation_failed"] or compilation_failed
                 results["run_failed"] = results["run_failed"] or run_failed
                 if dt in output:
-                    dt_results[str(idx)] = output[dt]
+                    dt_results[str(idx)] = output[dt]            
+                    
+            results["total_test_cases"] += len(indices)
+            results["total_exe_cache_hits"] += self.exe_cache_hits
+            results["total_storage_cache_hits"] += self.storage_cache_hits
+                    
+            self.reset_cache_hits()
 
             if dt_results != {}:
                 results[dt] = dt_results
+                
+        results["pct_exe_cache_hits"] = results["total_exe_cache_hits"] / results["total_test_cases"] * 100.0
+        results["pct_storage_cache_hits"] = results["total_storage_cache_hits"] / results["total_test_cases"] * 100.0
+
 
         return results
 
@@ -2339,10 +2381,8 @@ int main() {{
         """Clear the cache of compiled executables and clean up temporary directories."""
         # Clear the specialized caches
         for cache_obj in [
-            self._reference_exe_cache,
-            self._decompiled_exe_cache,
-            self._reference_tc_cache,
-            self._decompiled_tc_cache,
+            self._exe_cache,
+            self._tc_cache,
         ]:
             for item_value in cache_obj.cache.values():
                 # Only attempt to remove if it's a Path object and exists

@@ -220,6 +220,15 @@ class TestExebenchEvaluator:
         print(json.dumps(dec_output_data, indent=2))
         print("--- End Outputs ---\n")
         
+        from pprint import pprint
+        print("\n--- Real Output Data ---")
+        pprint(ref_outputs['real'])
+        print("--- End Real Output Data ---\n")
+        
+        print("\n--- Decompiled Output Data ---")
+        pprint(dec_outputs['real'])
+        print("--- End Decompiled Output Data ---\n")
+        
         for i in range(len(ref_outputs['real'])): 
             key = str(i)
             assert diff_io(ref_outputs['real'][key], dec_outputs['real'][key]), \
