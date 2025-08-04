@@ -8,10 +8,8 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Tuple, Union, Optional, Any
 from ast import literal_eval
-import glob
 import shutil
 import time
-import pytest
 import logging
 import traceback
 from src.utils.c_code_dist import calculate_normalized_edit_distance_c
@@ -83,7 +81,8 @@ BUILTIN_FUNCTIONS = {
     'perror', 'remove', 'rename', 'tmpfile', 'tmpnam',
     
     # Memory allocation (from stdlib.h)
-    'malloc', 'calloc', 'realloc', 'free', 'aligned_alloc',
+    # ejs: These seem to be assumed to be builtin
+    #'malloc', 'calloc', 'realloc', 'free', 'aligned_alloc',
     
     # Math functions (from math.h)
     'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
@@ -107,43 +106,38 @@ BUILTIN_FUNCTIONS = {
     'asctime', 'ctime', 'timespec_get'
 }    
 
-def avoid_builtin_conflicts_cdeps(c_deps_content):
+def avoid_builtin_conflicts_name(name):
+    if name in BUILTIN_FUNCTIONS:
+        return f'{name}__bench'
+    else:
+        return name
+
+def avoid_builtin_conflicts_content(content):
     """
-    Rename built-in function declarations in c_deps content to avoid conflicts.
+    Rename built-in function references in content to avoid conflicts.
+    
+    This is a helper function that applies builtin conflict avoidance to any code content.
     
     Args:
-        c_deps_content (str): The c_deps.c file content with forward declarations
+        content (str): The code content to process
         
     Returns:
-        str: Modified content with renamed function declarations
+        str: Modified content with renamed function references
     """
+    if not content:
+        return content
+        
+    modified_content = content
     
     for builtin in BUILTIN_FUNCTIONS:
-        # Replace function declarations: int /*<<< orphan*/ memcpy (...) -> memcpy_dummy (...)
-        c_deps_content = re.sub(
+        # Replace function references: builtin(...) -> builtin__bench(...)
+        modified_content = re.sub(
             rf'\b{builtin}\s*\(',
-            f'{builtin}__bench(',
-            c_deps_content
+            f'{avoid_builtin_conflicts_name(builtin)}(',
+            modified_content
         )
     
-    return c_deps_content
-
-def avoid_builtin_conflicts_func_def(func_def, func_name):
-    """
-    Rename built-in function declarations in func_def to avoid conflicts.
-    
-    Args:
-        func_def (str): The function definition with forward declarations
-        
-    Returns:
-        str: Modified content with renamed function declarations
-    """
-
-    # only replace if the function name is a conflict
-    if func_name in BUILTIN_FUNCTIONS:
-        # replace the function name with the dummy function name
-        func_def = re.sub(rf'\b{func_name}\s*\(', f'{func_name}__bench(', func_def)
-    return func_def
+    return modified_content
 
 
 
@@ -631,7 +625,6 @@ class ExebenchEvaluator:
         results = {}
         
         # Process each data type if available
-        # import pdb; pdb.set_trace()
         data_types_to_process = []
         if data_type in ["synthetic", "both"] and self.synthetic["available"]:
             data_types_to_process.append(("synthetic", True))
@@ -653,6 +646,16 @@ class ExebenchEvaluator:
             
 
             if not executable_path:
+                # executable_path = self._compile_implementation(
+                #     self.synthetic["deps"],
+                #     self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx],
+                #     self.func_head_types,
+                #     func_def,
+                #     self.synthetic["exe_wrapper"],
+                #     compiler_flags,
+                # )
+                
+                # executable_path = self._compile_separate_asm(
                 executable_path = self._compile_decompiled_separate_asm(
                     decompiled_func=func_def,
                     is_synthetic=is_synthetic,
@@ -846,7 +849,7 @@ class ExebenchEvaluator:
 // Decompiled function implementation
 {cleaned_decompiled_func}
 """
-            logger.debug(f"Compiling decompiled implementation: {impl_str}")
+            logger.debug(f"Compiling implementation: {impl_str}")
             with open(impl_file_path, "w") as f:
                 f.write(impl_str)
             
@@ -895,7 +898,7 @@ class ExebenchEvaluator:
             os.chmod(executable_path, 0o755)
             
             logger.info(
-                f"Successfully compiled decompiled function '{self.func_name}' using separate compilation "
+                f"Successfully compiled function '{self.func_name}' using separate compilation "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
                 f"executable_path={executable_path})"
             )
@@ -904,7 +907,7 @@ class ExebenchEvaluator:
             
         except subprocess.CalledProcessError as e:
             logger.error(
-                f"Compilation failed for decompiled function '{self.func_name}': "
+                f"Separate compilation failed for function '{self.func_name}': "
                 f"Command '{e.cmd}' returned code {e.returncode}. "
                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
@@ -949,7 +952,7 @@ class ExebenchEvaluator:
                 shutil.rmtree(output_dir)
             raise RuntimeError(f"Failed to compile decompiled function: {e}") from e
         
-    def _compile_decompiled_separate_asm(
+    def _compile_separate_asm(
         self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT
     ) -> Path:
         """Helper method to compile decompiled function using separate compilation and linking.
@@ -968,7 +971,7 @@ class ExebenchEvaluator:
         """
         
         decompiled_func = no_inline(decompiled_func)
-        decompiled_func = avoid_builtin_conflicts_func_def(decompiled_func, self.func_name)
+        decompiled_func = avoid_builtin_conflicts_content(decompiled_func)
         # Select data source
         data_dict = self.synthetic if is_synthetic else self.real
         
@@ -983,11 +986,12 @@ class ExebenchEvaluator:
             # Extract components
             deps = data_dict["deps"]
             deps = deps if deps else "" ## sometimes deps is None
-            deps = avoid_builtin_conflicts_cdeps(deps)
+            deps = avoid_builtin_conflicts_content(deps)
             dummy_func = data_dict["io_pairs"]["dummy_funcs"][dummy_func_idx]
             dummy_func = dummy_func if dummy_func else "" ## sometimes dummy_func is None
+            dummy_func = avoid_builtin_conflicts_content(dummy_func)
             func_signature = self.func_head_types
-            func_signature = avoid_builtin_conflicts_cdeps(func_signature)
+            func_signature = avoid_builtin_conflicts_content(func_signature)
             wrapper = data_dict["exe_wrapper"]
             
             
@@ -1051,7 +1055,7 @@ class ExebenchEvaluator:
 // Forward declarations and type definitions
 {deps}
 
-// Decompiled function implementation
+// Function implementation
 {decompiled_func}
 """
             logger.debug(f"Compiling decompiled implementation: {impl_str}")
@@ -1094,8 +1098,8 @@ class ExebenchEvaluator:
             # Step 9: Make executable
             os.chmod(executable_path, 0o755)
                 
-            logger.info(
-                f"Successfully compiled decompiled function '{self.func_name}' using separate compilation "
+            logger.debug(
+                f"Successfully compiled function '{self.func_name}' using separate compilation "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
                 f"executable_path={executable_path})"
             )
@@ -1104,7 +1108,7 @@ class ExebenchEvaluator:
             
         except subprocess.CalledProcessError as e:
             logger.error(
-                f"Compilation failed for decompiled function '{self.func_name}': "
+                f"Compilation failed for function '{self.func_name}': "
                 f"Command '{e.cmd}' returned code {e.returncode}. "
                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
@@ -1163,6 +1167,7 @@ class ExebenchEvaluator:
         compiler_flags=None,
         optimize_level="-O2",
         compile_timeout=DEFAULT_COMPILE_TIMEOUT,
+        strip=False,
     ) -> Path:
         """Compile an executable specifically for decompilation with a blank main.
 
@@ -1195,6 +1200,12 @@ class ExebenchEvaluator:
 
         # Get function definition and other components
         func_def = self.func_def
+        
+        # Apply preprocessing to function definition
+        func_def = remove_static_from_functions(func_def)
+        func_def = no_inline(func_def)
+        func_def = avoid_builtin_conflicts_content(func_def)
+
         deps = self.synthetic["deps"] if data_type == "synthetic" else self.real["deps"]
         dummy_funcs = (
             self.synthetic["io_pairs"]["dummy_funcs"][0]
@@ -1204,14 +1215,16 @@ class ExebenchEvaluator:
         dummy_funcs = "" if dummy_funcs is None else dummy_funcs
         deps = "" if deps is None else deps
         
-        
+        # Apply builtin conflict avoidance to dependencies and dummy functions
+        deps = avoid_builtin_conflicts_content(deps)
+        dummy_funcs = avoid_builtin_conflicts_content(dummy_funcs)
 
         # Merge compiler flags with optimization level
         if compiler_flags:
             if isinstance(compiler_flags, str):
                 merged_flags = f"{optimize_level} {compiler_flags}"
             elif isinstance(compiler_flags, list):
-                merged_flags = [optimize_level] + compiler_flags
+                merged_flags = " ".join([optimize_level] + compiler_flags)
             else:
                 merged_flags = optimize_level
         else:
@@ -1244,10 +1257,23 @@ class ExebenchEvaluator:
         return 0;
     }}
             """
+        # Create a temporary directory for compilation
+        output_dir = tempfile.mkdtemp(prefix="decompile_")
+        temp_file_path = None  # Initialize to handle potential errors
 
-            # Create a temporary directory for compilation
-            output_dir = tempfile.mkdtemp(prefix="decompile_")
-            temp_file_path = None  # Initialize to handle potential errors
+        try:
+            # Compile using standard compilation approach to handle all dependencies
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".c", delete=False
+            ) as temp_file:
+                temp_file_path = temp_file.name
+                temp_file.write(minimal_wrapper)
+
+            # Compile the file
+            exe_path = os.path.join(output_dir, "decompile_target")
+            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
+            cmd = f"gcc {merged_flags} -fcommon {include_paths} -o {exe_path} {temp_file_path}"
+
 
             try:
                 # Compile using standard compilation approach to handle all dependencies
@@ -1273,6 +1299,10 @@ class ExebenchEvaluator:
                     )
                 except subprocess.TimeoutExpired:
                     raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
+                    
+                if strip:
+                    subprocess.run(f"strip {exe_path}", shell=True, check=True)
+
 
                 # Strip debug symbols but keep the primary function symbol
                 # Disabled because we don't want to strip the stub functions either...
@@ -1356,25 +1386,30 @@ class ExebenchEvaluator:
 
         return Path(exe_path)
 
-    def decompile_exebench_function(self, binary_path, decompile_timeout=DEFAULT_DECOMPILE_TIMEOUT) -> Dict[str, Dict[str, Any]]:
+    def decompile_exebench_function(self, binary_path, function_address, decompile_timeout=DEFAULT_DECOMPILE_TIMEOUT) -> Dict[str, Dict[str, Any]]:
         """Decompile an executable and extract the source code.
 
         This method uses the GhidraFunctionCPPExporter to decompile a binary executable into C code.
-        It targets specifically the function that matches self.func_name instead of decompiling
+        It targets specifically the function at the provided address instead of decompiling
         all functions. This improves both performance and decompilation quality.
 
         Args:
             binary_path: Path to the binary executable to decompile
+            function_address: Address of the function to decompile (integer). Will be adjusted 
+                            by adding 0x100000 to make it compatible with Ghidra's address space.
 
         Returns:
             Dictionary containing:
                 - 'header': The C header file content
                 - 'source': The decompiled source code
         """
-        logger.info(
-            f"Starting binary decompilation for '{self.func_name}' "
-            f"(binary_path={binary_path}, "
-            f"binary_size={os.path.getsize(binary_path) if os.path.exists(binary_path) else None})"
+
+        # Add 0x100000 to make addresses compatible with Ghidra
+        ghidra_address = function_address + 0x100000
+
+        logger.debug(
+            f"Starting binary decompilation for '{self.func_name}' at address '{function_address}' "
+            f"(adjusted to {ghidra_address} for Ghidra compatibility, binary_path={binary_path})"
         )
         
         # Create a temporary directory for decompilation outputs
@@ -1390,8 +1425,8 @@ class ExebenchEvaluator:
             export_script = "/workspaces/decompile_search/src/GhidraFunctionCPPExporter/export.bash"
                         
             # Build the command to run the export.bash script
-            # Use include_functions_only to target just the specific function
-            cmd = f"{export_script} {binary_path} output_dir {output_dir} include_functions_only \"{self.func_name}\" create_header_file true"
+            # Use address_set_str to target just the specific function address
+            cmd = f"{export_script} {binary_path} output_dir {output_dir} address_set_str \"{hex(ghidra_address)}\" create_header_file true"
             
             # Only display the command if debug logging is enabled
             if logger.isEnabledFor(logging.DEBUG):
@@ -1411,16 +1446,16 @@ class ExebenchEvaluator:
                         logger.debug(f"GhidraFunctionCPPExporter stderr:\n{result.stderr}")
                         
             except subprocess.TimeoutExpired:
-                raise TimeoutError(f"Decompilation timed out after {decompile_timeout} seconds for function '{self.func_name}' (binary: {binary_path})")
+                raise TimeoutError(f"Decompilation timed out after {decompile_timeout} seconds for function '{self.func_name}' at address '{function_address}' (adjusted to {ghidra_address} for Ghidra, binary: {binary_path})")
             except subprocess.CalledProcessError as e:
                 logger.error(
-                    f"GhidraFunctionCPPExporter failed to decompile binary '{binary_path}' for function '{self.func_name}': "
+                    f"GhidraFunctionCPPExporter failed to decompile binary '{binary_path}' for function '{self.func_name}' at address '{function_address}' (adjusted to {ghidra_address} for Ghidra): "
                     f"Command '{e.cmd}' returned code {e.returncode}. "
                     f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
                     f"(output_dir={output_dir}, expected_files={output_c_file}, {output_h_file})"
                 )
                 raise RuntimeError(
-                    f"Failed to decompile binary {binary_path} with GhidraFunctionCPPExporter. "
+                    f"Failed to decompile binary {binary_path} with GhidraFunctionCPPExporter for function at address {function_address} (adjusted to {ghidra_address} for Ghidra). "
                     f"Command '{e.cmd}' returned code {e.returncode}. "
                     f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
                 ) from e
@@ -1450,20 +1485,20 @@ class ExebenchEvaluator:
                 # Store the source content directly without regex extraction
                 result["source"] = content
                 
-                logger.info(
-                    f"Successfully completed binary decompilation for '{self.func_name}' "
-                    f"(binary_path={binary_path}, header_length={len(result['header'])}, "
+                logger.debug(
+                    f"Successfully completed binary decompilation for '{self.func_name}' at address '{function_address}' "
+                    f"(adjusted to {ghidra_address} for Ghidra, binary_path={binary_path}, header_length={len(result['header'])}, "
                     f"source_length={len(result['source'])})"
                 )
                 
                 return result
             else:
                 logger.error(
-                    f"No C file found after decompilation for '{self.func_name}' from binary '{binary_path}'. "
+                    f"No C file found after decompilation for '{self.func_name}' at address '{function_address}' (adjusted to {ghidra_address} for Ghidra) from binary '{binary_path}'. "
                     f"Expected file: {output_c_file}. "
                     f"Files in output dir: {os.listdir(output_dir) if os.path.exists(output_dir) else []}"
                 )
-                raise RuntimeError(f"No C file found for binary {binary_path}. Decompilation failed.")
+                raise RuntimeError(f"No C file found for binary {binary_path} at address {function_address} (adjusted to {ghidra_address} for Ghidra). Decompilation failed.")
 
     def _compile_implementation(
         self, deps, dummy_func, func_signature, func_def, wrapper, compiler_flags
@@ -2253,17 +2288,16 @@ class ExebenchEvaluator:
 
         return executables[data_type]
 
-    def get_disassembly(
+    def get_range(
         self,
         data_type=None,
         test_case_idx=0,
         is_reference=True,
         func_def=None,
         compiler_flags=None,
-        executable=None,
-        disassemble_timeout=DEFAULT_DISASSEMBLE_TIMEOUT,
-    ) -> str:
-        """Get disassembly for the main function.
+        binary_path=None,
+    ) -> Dict[str, int]:
+        """Get the start and end addresses of the function.
 
         Args:
             data_type: 'synthetic', 'real', or None (uses first available)
@@ -2271,14 +2305,13 @@ class ExebenchEvaluator:
             is_reference: Whether to use reference implementation
             func_def: Function definition (required if is_reference=False)
             compiler_flags: Optional compiler flags
-            executable: Optional path to executable (overrides other parameters)
-            disassemble_timeout: Timeout for disassembly operation
+            binary_path: Optional path to executable (overrides other parameters)
 
         Returns:
-            Disassembly string
+            Dictionary with 'start' and 'end' addresses (as integers)
         """
-        if executable is None:
-            executable = self._get_executable(
+        if binary_path is None:
+            binary_path = self._get_executable(
                 data_type=data_type,
                 test_case_idx=test_case_idx,
                 is_reference=is_reference,
@@ -2286,20 +2319,65 @@ class ExebenchEvaluator:
                 compiler_flags=compiler_flags,
             )
 
-        return self._get_disassembly_funcname(executable, self.func_name, disassemble_timeout)
+        # adjust to avoid builtins
+        func_name = avoid_builtin_conflicts_name(self.func_name)
 
-    def _get_disassembly_funcname(self, executable, func_name, disassemble_timeout=DEFAULT_DISASSEMBLE_TIMEOUT) -> str:
-        """Get disassembly for a specific function.
+        return self._get_function_range(binary_path, func_name)
+
+    def _get_function_range(self, executable, func_name) -> Dict[str, int]:
+        """Get the start and end addresses of a specific function.
 
         Args:
             executable: Path to executable
-            func_name: Name of function to disassemble
+            func_name: Name of function to get range for
+
+        Returns:
+            Dictionary with 'start' and 'end' addresses (as integers)
+        """
+        # Try nm -S first (shows sizes directly)
+        try:
+            cmd = f"nm -S {executable}"
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+            
+            if result.returncode == 0:
+                for line in result.stdout.strip().split('\n'):
+                    parts = line.split()
+                    if len(parts) >= 4 and parts[2] in ['T', 't'] and parts[3] == func_name:
+                            addr = int(parts[0], 16)
+                            size = int(parts[1], 16)
+                            ghidra_start = addr
+                            ghidra_end = addr + size
+                            return {'start': ghidra_start, 'end': ghidra_end}
+        
+        except Exception as e:
+            logger.warning(f"nm -S failed for {executable}: {e}")
+        
+        raise RuntimeError(f"Failed to get function range for {func_name} using nm -S")
+
+    def get_disassembly_by_range(
+        self,
+        executable,
+        func_range,
+        disassemble_timeout=DEFAULT_DISASSEMBLE_TIMEOUT,
+    ) -> str:
+        """Get disassembly for a function using its address range.
+
+        Args:
+            executable: Path to executable
+            func_range: Dictionary with 'start' and 'end' addresses (as returned by get_range)
             disassemble_timeout: Timeout for disassembly operation
 
         Returns:
-            Disassembly string
+            Disassembly string for the specified address range
         """
-        cmd = f"objdump --disassemble={func_name} {executable}"
+        start_addr = func_range['start']
+        end_addr = func_range['end']
+        
+        # Convert addresses to hex format for objdump
+        start_hex = f"0x{start_addr:x}"
+        end_hex = f"0x{end_addr:x}"
+        
+        cmd = f"objdump -d --start-address={start_hex} --stop-address={end_hex} {executable}"
         try:
             process = subprocess.Popen(
                 cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
@@ -2307,14 +2385,87 @@ class ExebenchEvaluator:
             stdout, stderr = process.communicate(timeout=disassemble_timeout)
         except subprocess.TimeoutExpired:
             process.kill()
-            raise TimeoutError(f"Disassembly timed out after {disassemble_timeout} seconds for function '{func_name}'")
+            raise TimeoutError(f"Disassembly timed out after {disassemble_timeout} seconds for range {start_hex}-{end_hex}")
 
         if process.returncode != 0:
             raise RuntimeError(
-                f"Failed to disassemble {func_name}: {stderr.decode('utf-8')}"
+                f"Failed to disassemble range {start_hex}-{end_hex}: {stderr.decode('utf-8')}"
             )
 
         return stdout.decode("utf-8")
+
+    def get_disassembly(self, *args, **kwargs):
+        executable = self._get_executable(*args, **kwargs)
+        return self.get_disassembly_by_range(executable, func_range=self.get_range(*args, **kwargs))
+
+    def get_bytes(self, *args, **kwargs):
+        executable = self._get_executable(*args, **kwargs)
+        return self.get_bytes_by_range(executable, func_range=self.get_range(*args, **kwargs))
+
+    def get_bytes_by_range(
+        self,
+        executable,
+        func_range,
+        disassemble_timeout=DEFAULT_DISASSEMBLE_TIMEOUT,
+    ) -> bytes:
+        """Get raw executable code bytes for a function using its address range.
+
+        Args:
+            executable: Path to executable
+            func_range: Dictionary with 'start' and 'end' addresses (as returned by get_range)
+            disassemble_timeout: Timeout for byte extraction operation
+
+        Returns:
+            Raw bytes of the function code
+        """
+        start_addr = func_range['start']
+        end_addr = func_range['end']
+        
+        # Convert addresses to hex format
+        start_hex = f"0x{start_addr:x}"
+        end_hex = f"0x{end_addr:x}"
+        
+        # Create a temporary file to store the extracted bytes
+        import tempfile
+        with tempfile.NamedTemporaryFile(delete=False) as temp_file:
+            dump_path = temp_file.name
+        
+        try:
+            # Use gdb to dump the memory range directly
+            # Note: end_addr + 1 because gdb's dump memory uses exclusive end address
+            cmd = f"gdb -ex 'dump memory {dump_path} {start_hex} {hex(end_addr + 1)}' -ex quit {executable}"
+            
+            try:
+                process = subprocess.Popen(
+                    cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                )
+                stdout, stderr = process.communicate(timeout=disassemble_timeout)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise TimeoutError(f"gdb memory dump timed out after {disassemble_timeout} seconds for range {start_hex}-{end_hex}")
+
+            if process.returncode != 0:
+                raise RuntimeError(f"Failed to dump memory range {start_hex}-{end_hex}: {stderr.decode('utf-8')}")
+            
+            # Check if the dump file was created and has content
+            if not os.path.exists(dump_path):
+                raise RuntimeError(f"gdb failed to create dump file for range {start_hex}-{end_hex}")
+            
+            # Read the dumped bytes
+            with open(dump_path, 'rb') as f:
+                extracted_bytes = f.read()
+            
+            if len(extracted_bytes) == 0:
+                raise RuntimeError(f"No bytes extracted for range {start_hex}-{end_hex}")
+                
+            return extracted_bytes
+                
+        finally:
+            # Clean up the temporary file
+            try:
+                os.remove(dump_path)
+            except OSError:
+                pass
 
     def get_full_disassembly(
         self,
