@@ -252,47 +252,47 @@ class TestExebenchEvaluator:
         disassembly = evaluator.get_disassembly(data_type='real', is_reference=True, test_case_idx=0)
         
         expected_output = """
-    4ce9:       f3 0f 1e fa             endbr64 
-    4ced:       55                      push   %rbp
-    4cee:       48 89 e5                mov    %rsp,%rbp
-    4cf1:       48 89 7d f8             mov    %rdi,-0x8(%rbp)
-    4cf5:       89 75 f4                mov    %esi,-0xc(%rbp)
-    4cf8:       8b 45 f4                mov    -0xc(%rbp),%eax
-    4cfb:       48 63 d0                movslq %eax,%rdx
-    4cfe:       48 69 d2 67 66 66 66    imul   $0x66666667,%rdx,%rdx
-    4d05:       48 c1 ea 20             shr    $0x20,%rdx
-    4d09:       c1 fa 02                sar    $0x2,%edx
-    4d0c:       c1 f8 1f                sar    $0x1f,%eax
-    4d0f:       89 c1                   mov    %eax,%ecx
-    4d11:       89 d0                   mov    %edx,%eax
-    4d13:       29 c8                   sub    %ecx,%eax
-    4d15:       83 c0 30                add    $0x30,%eax
-    4d18:       89 c2                   mov    %eax,%edx
-    4d1a:       48 8b 45 f8             mov    -0x8(%rbp),%rax
-    4d1e:       88 10                   mov    %dl,(%rax)
-    4d20:       8b 55 f4                mov    -0xc(%rbp),%edx
-    4d23:       48 63 c2                movslq %edx,%rax
-    4d26:       48 69 c0 67 66 66 66    imul   $0x66666667,%rax,%rax
-    4d2d:       48 c1 e8 20             shr    $0x20,%rax
-    4d31:       c1 f8 02                sar    $0x2,%eax
-    4d34:       89 d6                   mov    %edx,%esi
-    4d36:       c1 fe 1f                sar    $0x1f,%esi
-    4d39:       29 f0                   sub    %esi,%eax
-    4d3b:       89 c1                   mov    %eax,%ecx
-    4d3d:       89 c8                   mov    %ecx,%eax
-    4d3f:       c1 e0 02                shl    $0x2,%eax
-    4d42:       01 c8                   add    %ecx,%eax
-    4d44:       01 c0                   add    %eax,%eax
-    4d46:       89 d1                   mov    %edx,%ecx
-    4d48:       29 c1                   sub    %eax,%ecx
-    4d4a:       89 c8                   mov    %ecx,%eax
-    4d4c:       8d 50 30                lea    0x30(%rax),%edx
-    4d4f:       48 8b 45 f8             mov    -0x8(%rbp),%rax
-    4d53:       48 83 c0 01             add    $0x1,%rax
-    4d57:       88 10                   mov    %dl,(%rax)
-    4d59:       90                      nop
-    4d5a:       5d                      pop    %rbp
-    4d5b:       c3                      ret    """
+        17162:       f3 0f 1e fa             endbr64 
+   17166:       55                      push   %rbp
+   17167:       48 89 e5                mov    %rsp,%rbp
+   1716a:       48 89 7d f8             mov    %rdi,-0x8(%rbp)
+   1716e:       89 75 f4                mov    %esi,-0xc(%rbp)
+   17171:       8b 45 f4                mov    -0xc(%rbp),%eax
+   17174:       48 63 d0                movslq %eax,%rdx
+   17177:       48 69 d2 67 66 66 66    imul   $0x66666667,%rdx,%rdx
+   1717e:       48 c1 ea 20             shr    $0x20,%rdx
+   17182:       c1 fa 02                sar    $0x2,%edx
+   17185:       c1 f8 1f                sar    $0x1f,%eax
+   17188:       89 c1                   mov    %eax,%ecx
+   1718a:       89 d0                   mov    %edx,%eax
+   1718c:       29 c8                   sub    %ecx,%eax
+   1718e:       83 c0 30                add    $0x30,%eax
+   17191:       89 c2                   mov    %eax,%edx
+   17193:       48 8b 45 f8             mov    -0x8(%rbp),%rax
+   17197:       88 10                   mov    %dl,(%rax)
+   17199:       8b 55 f4                mov    -0xc(%rbp),%edx
+   1719c:       48 63 c2                movslq %edx,%rax
+   1719f:       48 69 c0 67 66 66 66    imul   $0x66666667,%rax,%rax
+   171a6:       48 c1 e8 20             shr    $0x20,%rax
+   171aa:       c1 f8 02                sar    $0x2,%eax
+   171ad:       89 d6                   mov    %edx,%esi
+   171af:       c1 fe 1f                sar    $0x1f,%esi
+   171b2:       29 f0                   sub    %esi,%eax
+   171b4:       89 c1                   mov    %eax,%ecx
+   171b6:       89 c8                   mov    %ecx,%eax
+   171b8:       c1 e0 02                shl    $0x2,%eax
+   171bb:       01 c8                   add    %ecx,%eax
+   171bd:       01 c0                   add    %eax,%eax
+   171bf:       89 d1                   mov    %edx,%ecx
+   171c1:       29 c1                   sub    %eax,%ecx
+   171c3:       89 c8                   mov    %ecx,%eax
+   171c5:       8d 50 30                lea    0x30(%rax),%edx
+   171c8:       48 8b 45 f8             mov    -0x8(%rbp),%rax
+   171cc:       48 83 c0 01             add    $0x1,%rax
+   171d0:       88 10                   mov    %dl,(%rax)
+   171d2:       90                      nop
+   171d3:       5d                      pop    %rbp
+   171d4:       c3                      ret"""
 
         assert evaluator.func_name in disassembly, f"Function name {evaluator.func_name} should be in the disassembly."
 
@@ -677,7 +677,8 @@ class TestExebenchEvaluator:
 
         bytes = evaluator.get_bytes(data_type='real', is_reference=True, test_case_idx=0)
 
-        expected_output = b'\xf3\x0f\x1e\xfaUH\x89\xe5H\x89}\xf8\x89u\xf4\x8bE\xf4Hc\xd0Hi\xd2gfffH\xc1\xea \xc1\xfa\x02\xc1\xf8\x1f\x89\xc1\x89\xd0)\xc8\x83\xc00\x89\xc2H\x8bE\xf8\x88\x10\x8bU\xf4Hc\xc2Hi\xc0gfffH\xc1\xe8 \xc1\xf8\x02\x89\xd6\xc1\xfe\x1f)\xf0\x89\xc1\x89\xc8\xc1\xe0\x02\x01\xc8\x01\xc0\x89\xd1)\xc1\x89\xc8\x8dP0H\x8bE\xf8H\x83\xc0\x01\x88\x10\x90]\xc3\xf3'
+        # expected_output = b'\xf3\x0f\x1e\xfaUH\x89\xe5H\x89}\xf8\x89u\xf4\x8bE\xf4Hc\xd0Hi\xd2gfffH\xc1\xea \xc1\xfa\x02\xc1\xf8\x1f\x89\xc1\x89\xd0)\xc8\x83\xc00\x89\xc2H\x8bE\xf8\x88\x10\x8bU\xf4Hc\xc2Hi\xc0gfffH\xc1\xe8 \xc1\xf8\x02\x89\xd6\xc1\xfe\x1f)\xf0\x89\xc1\x89\xc8\xc1\xe0\x02\x01\xc8\x01\xc0\x89\xd1)\xc1\x89\xc8\x8dP0H\x8bE\xf8H\x83\xc0\x01\x88\x10\x90]\xc3\xf3'
+        expected_output = b'\xf3\x0f\x1e\xfaUH\x89\xe5H\x89}\xf8\x89u\xf4\x8bE\xf4Hc\xd0Hi\xd2gfffH\xc1\xea \xc1\xfa\x02\xc1\xf8\x1f\x89\xc1\x89\xd0)\xc8\x83\xc00\x89\xc2H\x8bE\xf8\x88\x10\x8bU\xf4Hc\xc2Hi\xc0gfffH\xc1\xe8 \xc1\xf8\x02\x89\xd6\xc1\xfe\x1f)\xf0\x89\xc1\x89\xc8\xc1\xe0\x02\x01\xc8\x01\xc0\x89\xd1)\xc1\x89\xc8\x8dP0H\x8bE\xf8H\x83\xc0\x01\x88\x10\x90]\xc3'
 
         assert expected_output == bytes, "Bytes should match expected output."
 

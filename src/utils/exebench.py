@@ -142,7 +142,15 @@ def avoid_builtin_conflicts_content(content):
 
 
 class GenericCache:
-    """Cache for compiled executables."""
+    """Cache for compiled executables and test cases. 
+    
+    The cache is a dictionary of keys to values. 
+    The key is a string that is a hash of the input parameters.
+    The value is the output of the function.
+    
+    This is not for storage... this is an in-memory cache. 
+    
+    """
 
     def __init__(self):
         self.cache = {}
@@ -254,6 +262,8 @@ class StorageCache:
     def _make_key(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
         key = f"synth={is_synthetic}_test_case_idx={test_case_idx}"
         if flags:
+            flags = flags.split(" ")
+            flags = "__".join(flags)
             key += f"_{flags}"
         if func_def:
             key += f"_{hash(func_def)}"
@@ -656,7 +666,7 @@ class ExebenchEvaluator:
                 # )
                 
                 # executable_path = self._compile_separate_asm(
-                executable_path = self._compile_decompiled_separate_asm(
+                executable_path = self._compile_separate_asm(
                     decompiled_func=func_def,
                     is_synthetic=is_synthetic,
                     dummy_func_idx=dummy_func_idx,
@@ -756,7 +766,7 @@ class ExebenchEvaluator:
             )
 
             if not executable_path:
-                executable_path = self._compile_decompiled_separate_asm(
+                executable_path = self._compile_separate_asm(
                     decompiled_func=decompiled_func,
                     is_synthetic=is_synthetic,
                     dummy_func_idx=dummy_func_idx,
@@ -780,177 +790,177 @@ class ExebenchEvaluator:
 
         return results
 
-    def _compile_decompiled_separate(
-        self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT
-    ) -> Path:
-        """Helper method to compile decompiled function using separate compilation and linking.
+#     def _compile_decompiled_separate(
+#         self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT
+#     ) -> Path:
+#         """Helper method to compile decompiled function using separate compilation and linking.
         
-        Args:
-            decompiled_func: Decompiled function definition
-            is_synthetic: Whether to use synthetic or real data
-            dummy_func_idx: Index of dummy function to use
-            compiler_flags: Optional compiler flags
+#         Args:
+#             decompiled_func: Decompiled function definition
+#             is_synthetic: Whether to use synthetic or real data
+#             dummy_func_idx: Index of dummy function to use
+#             compiler_flags: Optional compiler flags
             
-        Returns:
-            Path to compiled executable
+#         Returns:
+#             Path to compiled executable
             
-        Raises:
-            RuntimeError: If compilation or linking fails
-        """
-        # Select data source
-        data_dict = self.synthetic if is_synthetic else self.real
+#         Raises:
+#             RuntimeError: If compilation or linking fails
+#         """
+#         # Select data source
+#         data_dict = self.synthetic if is_synthetic else self.real
         
-        # Create a temporary directory for compilation artifacts
-        # output_dir = tempfile.mkdtemp(prefix="decompile_")
-        output_dir = tempfile.mkdtemp(prefix="decompile_", dir=TMP_ROOT)
-        os.chmod(output_dir, 0o755)
-        self._temp_dirs.append(output_dir)
+#         # Create a temporary directory for compilation artifacts
+#         # output_dir = tempfile.mkdtemp(prefix="decompile_")
+#         output_dir = tempfile.mkdtemp(prefix="decompile_", dir=TMP_ROOT)
+#         os.chmod(output_dir, 0o755)
+#         self._temp_dirs.append(output_dir)
         
-        try:
-            # Extract components
-            deps = data_dict["deps"]
-            deps = deps if deps else "" ## sometimes deps is None
-            dummy_func = data_dict["io_pairs"]["dummy_funcs"][dummy_func_idx]
-            dummy_func = dummy_func if dummy_func else "" ## sometimes dummy_func is None
-            func_signature = self.func_head_types
-            wrapper = data_dict["exe_wrapper"]
+#         try:
+#             # Extract components
+#             deps = data_dict["deps"]
+#             deps = deps if deps else "" ## sometimes deps is None
+#             dummy_func = data_dict["io_pairs"]["dummy_funcs"][dummy_func_idx]
+#             dummy_func = dummy_func if dummy_func else "" ## sometimes dummy_func is None
+#             func_signature = self.func_head_types
+#             wrapper = data_dict["exe_wrapper"]
             
-            # Step 1: Create wrapper file with correct function signature
-            wrapper_file_path = os.path.join(output_dir, "wrapper.cpp")
-            wrapper_header = f"""
-// Forward declarations and type definitions
-{deps}
+#             # Step 1: Create wrapper file with correct function signature
+#             wrapper_file_path = os.path.join(output_dir, "wrapper.cpp")
+#             wrapper_header = f"""
+# // Forward declarations and type definitions
+# {deps}
 
-// Dummy function implementations
-{dummy_func}
+# // Dummy function implementations
+# {dummy_func}
 
-// Function declaration (correct signature)
-{func_signature};
-"""
+# // Function declaration (correct signature)
+# {func_signature};
+# """
             
-            with open(wrapper_file_path, "w") as f:
-                # Replace any #include of the function implementation with our header
-                modified_wrapper = re.sub(
-                    r"#include\s+\"[^\"]+\.c\"",  # Match any #include "*.c" pattern
-                    wrapper_header,
-                    wrapper,
-                )
-                f.write(modified_wrapper)
+#             with open(wrapper_file_path, "w") as f:
+#                 # Replace any #include of the function implementation with our header
+#                 modified_wrapper = re.sub(
+#                     r"#include\s+\"[^\"]+\.c\"",  # Match any #include "*.c" pattern
+#                     wrapper_header,
+#                     wrapper,
+#                 )
+#                 f.write(modified_wrapper)
             
-            # Step 2: Create implementation file with decompiled function
-            impl_file_path = os.path.join(output_dir, "impl.c")
-            cleaned_decompiled_func = remove_static_from_functions(decompiled_func)
-            if cleaned_decompiled_func != decompiled_func:
-                logger.warning(f"Cleaned a static from the decompiled function")
-            impl_str = f"""
-// Forward declarations and type definitions
-{deps}
+#             # Step 2: Create implementation file with decompiled function
+#             impl_file_path = os.path.join(output_dir, "impl.c")
+#             cleaned_decompiled_func = remove_static_from_functions(decompiled_func)
+#             if cleaned_decompiled_func != decompiled_func:
+#                 logger.warning(f"Cleaned a static from the decompiled function")
+#             impl_str = f"""
+# // Forward declarations and type definitions
+# {deps}
 
-// Decompiled function implementation
-{cleaned_decompiled_func}
-"""
-            logger.debug(f"Compiling implementation: {impl_str}")
-            with open(impl_file_path, "w") as f:
-                f.write(impl_str)
+# // Decompiled function implementation
+# {cleaned_decompiled_func}
+# """
+#             logger.debug(f"Compiling implementation: {impl_str}")
+#             with open(impl_file_path, "w") as f:
+#                 f.write(impl_str)
             
-            # Step 3: Compile both files to object files
-            flags = compiler_flags or "-O0"
-            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
+#             # Step 3: Compile both files to object files
+#             flags = compiler_flags or "-O0"
+#             include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
             
-            logger.debug(
-                f"Starting separate compilation process for '{self.func_name}' "
-                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
-                f"flags={flags}, output_dir={output_dir})"
-            )
+#             logger.debug(
+#                 f"Starting separate compilation process for '{self.func_name}' "
+#                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+#                 f"flags={flags}, output_dir={output_dir})"
+#             )
             
-            # Compile implementation to object file
-            impl_obj_path = os.path.join(output_dir, "impl.o")
-            # Refactored: use list for command and shell=False
-            # impl_cmd = f"gcc -c -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
-            impl_cmd = ["gcc", "-c", "-fcommon"] + flags.split() + include_paths.split() + ["-o", impl_obj_path, impl_file_path]
-            try:
-                subprocess.run(impl_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (impl.o)")
+#             # Compile implementation to object file
+#             impl_obj_path = os.path.join(output_dir, "impl.o")
+#             # Refactored: use list for command and shell=False
+#             # impl_cmd = f"gcc -c -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
+#             impl_cmd = ["gcc", "-c", "-fcommon"] + flags.split() + include_paths.split() + ["-o", impl_obj_path, impl_file_path]
+#             try:
+#                 subprocess.run(impl_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+#             except subprocess.TimeoutExpired:
+#                 raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (impl.o)")
             
-            # Compile wrapper to object file
-            # pytest.set_trace()
-            wrapper_obj_path = os.path.join(output_dir, "wrapper.o")
-            # Refactored: use list for command and shell=False
-            # wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
-            wrapper_cmd = ["g++", "-c", "-fpermissive", "-fcommon"] + flags.split() + include_paths.split() + ["-o", wrapper_obj_path, wrapper_file_path]
-            try:
-                subprocess.run(wrapper_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (wrapper.o)")
+#             # Compile wrapper to object file
+#             # pytest.set_trace()
+#             wrapper_obj_path = os.path.join(output_dir, "wrapper.o")
+#             # Refactored: use list for command and shell=False
+#             # wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
+#             wrapper_cmd = ["g++", "-c", "-fpermissive", "-fcommon"] + flags.split() + include_paths.split() + ["-o", wrapper_obj_path, wrapper_file_path]
+#             try:
+#                 subprocess.run(wrapper_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+#             except subprocess.TimeoutExpired:
+#                 raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (wrapper.o)")
             
-            # Step 4: Link object files
-            executable_path = os.path.join(output_dir, "executable")
-            # Refactored: use list for command and shell=False
-            # link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
-            link_cmd = ["g++", "-fpermissive", "-fcommon"] + flags.split() + ["-o", executable_path, impl_obj_path, wrapper_obj_path]
-            try:
-                subprocess.run(link_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"Linking timed out after {compile_timeout} seconds for function '{self.func_name}'")
+#             # Step 4: Link object files
+#             executable_path = os.path.join(output_dir, "executable")
+#             # Refactored: use list for command and shell=False
+#             # link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
+#             link_cmd = ["g++", "-fpermissive", "-fcommon"] + flags.split() + ["-o", executable_path, impl_obj_path, wrapper_obj_path]
+#             try:
+#                 subprocess.run(link_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+#             except subprocess.TimeoutExpired:
+#                 raise TimeoutError(f"Linking timed out after {compile_timeout} seconds for function '{self.func_name}'")
             
-            # Make executable
-            os.chmod(executable_path, 0o755)
+#             # Make executable
+#             os.chmod(executable_path, 0o755)
             
-            logger.info(
-                f"Successfully compiled function '{self.func_name}' using separate compilation "
-                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
-                f"executable_path={executable_path})"
-            )
+#             logger.info(
+#                 f"Successfully compiled function '{self.func_name}' using separate compilation "
+#                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+#                 f"executable_path={executable_path})"
+#             )
             
-            return Path(executable_path)
+#             return Path(executable_path)
             
-        except subprocess.CalledProcessError as e:
-            logger.error(
-                f"Separate compilation failed for function '{self.func_name}': "
-                f"Command '{e.cmd}' returned code {e.returncode}. "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
-                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
-                f"flags={compiler_flags}, output_dir={output_dir})," 
-                f"******* IMPLEMENTATION *******"
-                f"{impl_str}"
-                f"******* WRAPPER *******"
-                f"{wrapper}"
-            )
-            # Clean up directory in case of errors
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(
-                f"Compilation failed for decompiled function '{self.func_name}': "
-                f"Command '{e.cmd}' returned code {e.returncode}. "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}" 
-                f"******* IMPLEMENTATION *******"
-                f"{impl_str}"
-                f"******* WRAPPER *******"
-                f"{wrapper}"
-            ) from e
-        except (OSError, IOError) as e:
-            logger.error(
-                f"File system error during compilation for '{self.func_name}': {e} "
-                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
-                f"error_code={getattr(e, 'errno', None)}, output_dir={output_dir})"
-            )
-            # Clean up directory in case of errors
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(f"File system error during compilation: {e}") from e
-        except Exception as e:
-            logger.error(
-                f"Unexpected error during decompiled function compilation for '{self.func_name}': "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
-                f"{e} ({type(e).__name__}) "
-                f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
-                f"flags={compiler_flags}, output_dir={output_dir})"
-            )
-            # Clean up directory in case of errors
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(f"Failed to compile decompiled function: {e}") from e
+#         except subprocess.CalledProcessError as e:
+#             logger.error(
+#                 f"Separate compilation failed for function '{self.func_name}': "
+#                 f"Command '{e.cmd}' returned code {e.returncode}. "
+#                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+#                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+#                 f"flags={compiler_flags}, output_dir={output_dir})," 
+#                 f"******* IMPLEMENTATION *******"
+#                 f"{impl_str}"
+#                 f"******* WRAPPER *******"
+#                 f"{wrapper}"
+#             )
+#             # Clean up directory in case of errors
+#             if os.path.exists(output_dir):
+#                 shutil.rmtree(output_dir)
+#             raise RuntimeError(
+#                 f"Compilation failed for decompiled function '{self.func_name}': "
+#                 f"Command '{e.cmd}' returned code {e.returncode}. "
+#                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}" 
+#                 f"******* IMPLEMENTATION *******"
+#                 f"{impl_str}"
+#                 f"******* WRAPPER *******"
+#                 f"{wrapper}"
+#             ) from e
+#         except (OSError, IOError) as e:
+#             logger.error(
+#                 f"File system error during compilation for '{self.func_name}': {e} "
+#                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+#                 f"error_code={getattr(e, 'errno', None)}, output_dir={output_dir})"
+#             )
+#             # Clean up directory in case of errors
+#             if os.path.exists(output_dir):
+#                 shutil.rmtree(output_dir)
+#             raise RuntimeError(f"File system error during compilation: {e}") from e
+#         except Exception as e:
+#             logger.error(
+#                 f"Unexpected error during decompiled function compilation for '{self.func_name}': "
+#                 f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+#                 f"{e} ({type(e).__name__}) "
+#                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
+#                 f"flags={compiler_flags}, output_dir={output_dir})"
+#             )
+#             # Clean up directory in case of errors
+#             if os.path.exists(output_dir):
+#                 shutil.rmtree(output_dir)
+#             raise RuntimeError(f"Failed to compile decompiled function: {e}") from e
         
     def _compile_separate_asm(
         self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT
@@ -1001,6 +1011,8 @@ class ExebenchEvaluator:
             if self.storage_cache is not None and (wrapper_object_file_path := self.storage_cache.get_file(is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = ".o")):
                 logger.info(f"Found cached object files for {self.exebench_row_path}")
                 self.storage_cache_hits += 1
+                c_deps_str = "C deps not available, cached object file used"
+                wrapper_str = "Wrapper not available, cached object file used"
             else: 
                 # Step 1: Create the c_deps.c file 
                 c_deps_file_path = os.path.join(output_dir, "c_deps.c")
@@ -1275,114 +1287,102 @@ class ExebenchEvaluator:
             cmd = f"gcc {merged_flags} -fcommon {include_paths} -o {exe_path} {temp_file_path}"
 
 
+
             try:
-                # Compile using standard compilation approach to handle all dependencies
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".c", delete=False
-                ) as temp_file:
-                    temp_file_path = temp_file.name
-                    temp_file.write(minimal_wrapper)
+                process = subprocess.run(
+                    cmd,
+                    shell=True,
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=compile_timeout,
+                )
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
+                
+            if strip:
+                subprocess.run(f"strip {exe_path}", shell=True, check=True)
 
-                # Compile the file
-                exe_path = os.path.join(output_dir, "decompile_target")
-                include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
-                cmd = f"gcc {merged_flags} -fpermissive -fcommon {include_paths} -o {exe_path} {temp_file_path}"
 
+            # Strip debug symbols but keep the primary function symbol
+            # Disabled because we don't want to strip the stub functions either...
+            #strip_cmd = f"strip --keep-symbol={self.func_name} {exe_path}"
+            #subprocess.run(strip_cmd, shell=True, check=True)
+
+            # Make the executable file readable by the user
+            os.chmod(exe_path, 0o755)
+
+            # Clean up the temporary file
+            os.remove(temp_file_path)
+
+        except subprocess.CalledProcessError as e:
+            logger.error(
+                f"Compilation failed for decompilation target '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                f"(data_type={data_type}, flags={compiler_flags}, "
+                f"optimize_level={optimize_level}, output_dir={output_dir})"
+                f"********* minimal_wrapper *********"
+                f"{minimal_wrapper}"
+            )
+            # Clean up directory and temporary file in case of errors
+            if temp_file_path and os.path.exists(temp_file_path):
                 try:
-                    process = subprocess.run(
-                        cmd,
-                        shell=True,
-                        check=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        timeout=compile_timeout,
-                    )
-                except subprocess.TimeoutExpired:
-                    raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
-                    
-                if strip:
-                    subprocess.run(f"strip {exe_path}", shell=True, check=True)
+                    os.remove(temp_file_path)
+                except OSError:
+                    pass
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(
+                f"Compilation failed for decompilation target '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+                f"********* minimal_wrapper *********"
+                f"{minimal_wrapper}"
+            ) from e
+        except (OSError, IOError) as e:
+            logger.error(
+                f"File system error during decompilation target compilation for '{self.func_name}': {e} "
+                f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
+                f"output_dir={output_dir}, temp_file={temp_file_path})"
+            )
+            # Clean up directory and temporary file in case of errors
+            if temp_file_path and os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except OSError:
+                    pass
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(f"File system error during compilation: {e}") from e
+        except Exception as e:
+            logger.error(
+                f"Unexpected error during decompilation target compilation for '{self.func_name}': "
+                f"{e} ({type(e).__name__}) "
+                f"(data_type={data_type}, flags={compiler_flags}, "
+                f"optimize_level={optimize_level}, output_dir={output_dir})"
+            )
+            # Clean up directory and temporary file in case of errors
+            if temp_file_path and os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except OSError:
+                    pass
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
 
-
-                # Strip debug symbols but keep the primary function symbol
-                # Disabled because we don't want to strip the stub functions either...
-                #strip_cmd = f"strip --keep-symbol={self.func_name} {exe_path}"
-                #subprocess.run(strip_cmd, shell=True, check=True)
-
-                # Make the executable file readable by the user
-                os.chmod(exe_path, 0o755)
-
-                # Clean up the temporary file
-                os.remove(temp_file_path)
-
-            except subprocess.CalledProcessError as e:
-                logger.error(
-                    f"Compilation failed for decompilation target '{self.func_name}': "
-                    f"Command '{e.cmd}' returned code {e.returncode}. "
-                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
-                    f"(data_type={data_type}, flags={compiler_flags}, "
-                    f"optimize_level={optimize_level}, output_dir={output_dir})"
-                    f"********* minimal_wrapper *********"
-                    f"{minimal_wrapper}"
-                )
-                # Clean up directory and temporary file in case of errors
-                if temp_file_path and os.path.exists(temp_file_path):
-                    try:
-                        os.remove(temp_file_path)
-                    except OSError:
-                        pass
-                if os.path.exists(output_dir):
-                    shutil.rmtree(output_dir)
-                raise RuntimeError(
-                    f"Compilation failed for decompilation target '{self.func_name}': "
-                    f"Command '{e.cmd}' returned code {e.returncode}. "
-                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
-                    f"********* minimal_wrapper *********"
-                    f"{minimal_wrapper}"
-                ) from e
-            except (OSError, IOError) as e:
-                logger.error(
-                    f"File system error during decompilation target compilation for '{self.func_name}': {e} "
-                    f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
-                    f"output_dir={output_dir}, temp_file={temp_file_path})"
-                )
-                # Clean up directory and temporary file in case of errors
-                if temp_file_path and os.path.exists(temp_file_path):
-                    try:
-                        os.remove(temp_file_path)
-                    except OSError:
-                        pass
-                if os.path.exists(output_dir):
-                    shutil.rmtree(output_dir)
-                raise RuntimeError(f"File system error during compilation: {e}") from e
-            except Exception as e:
-                logger.error(
-                    f"Unexpected error during decompilation target compilation for '{self.func_name}': "
-                    f"{e} ({type(e).__name__}) "
-                    f"(data_type={data_type}, flags={compiler_flags}, "
-                    f"optimize_level={optimize_level}, output_dir={output_dir})"
-                )
-                # Clean up directory and temporary file in case of errors
-                if temp_file_path and os.path.exists(temp_file_path):
-                    try:
-                        os.remove(temp_file_path)
-                    except OSError:
-                        pass
-                if os.path.exists(output_dir):
-                    shutil.rmtree(output_dir)
-                raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
-
-            # Track this directory for later cleanup
-            self._temp_dirs.append(output_dir)
-            
-            if self.storage_cache is not None:
-                self.storage_cache.cache_file(
-                    data_type=data_type,
-                    is_synthetic=False,
-                    compiler_flags=merged_flags,
-                    func_def=func_def,
-                    suffix = storage_suffix,
-                )
+        # Track this directory for later cleanup
+        self._temp_dirs.append(output_dir)
+        
+        if self.storage_cache is not None:
+            self.storage_cache.cache_file(
+                data_type=data_type,
+                is_synthetic=False,
+                compiler_flags=merged_flags,
+                func_def=func_def,
+                suffix = storage_suffix,
+            )
 
         return Path(exe_path)
 
@@ -2432,8 +2432,9 @@ class ExebenchEvaluator:
         
         try:
             # Use gdb to dump the memory range directly
-            # Note: end_addr + 1 because gdb's dump memory uses exclusive end address
-            cmd = f"gdb -ex 'dump memory {dump_path} {start_hex} {hex(end_addr + 1)}' -ex quit {executable}"
+            # Note: end_addr because gdb's dump memory uses exclusive end address
+            # But we calculate end_addr as start + size, which gives us the correct range. 
+            cmd = f"gdb -ex 'dump memory {dump_path} {start_hex} {hex(end_addr)}' -ex quit {executable}"
             
             try:
                 process = subprocess.Popen(
