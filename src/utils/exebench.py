@@ -1,5 +1,4 @@
 import os
-import json
 import math
 import tempfile
 import subprocess
@@ -15,6 +14,19 @@ import logging
 import traceback
 from src.utils.c_code_dist import calculate_normalized_edit_distance_c
 from src.utils.asm_dist import calculate_normalized_edit_distance_asm
+import json
+import resource
+import dotenv
+import shlex
+import shutil
+
+dotenv.load_dotenv()
+
+TMP_ROOT = os.environ.get("TMP_ROOT", "/tmp/")
+
+if not os.path.exists(TMP_ROOT):
+    os.makedirs(TMP_ROOT)
+    
 
 # Constants for include paths (mirroring notebook setup)
 _ROOT_PATH_FOR_JSON_HPP = "/workspaces/decompile_search/data/exebench/exebench"
@@ -25,6 +37,7 @@ DEFAULT_COMPILE_TIMEOUT = 30  # 30 seconds for compilation
 DEFAULT_RUN_TIMEOUT = 30       # 30 seconds for test execution
 DEFAULT_DECOMPILE_TIMEOUT = 300 # 5 minutes for decompilation (Ghidra can be slow)
 DEFAULT_DISASSEMBLE_TIMEOUT = 30 # 30 seconds for disassembly
+DEFAULT_CACHE_ROOT = "/workspaces/decompile_search/data/exebench_cache/"
 
 # Configure logger
 logger = logging.getLogger(__name__)
@@ -134,48 +147,137 @@ class GenericCache:
     def __init__(self):
         self.cache = {}
 
-    def make_key(self, is_reference, is_synthetic, flags, idx, func_def=None):
-        hashed_func_def = hash(func_def) if func_def else None
-        return f"{is_reference}_{is_synthetic}_{flags}_{idx}_{hashed_func_def}"
+    def make_key(self, is_reference, is_synthetic, flags, idx=None, func_def=None, deps=None, dummy_func=None):
+        ## there may be duplicates for deps / dummy_func; so we can optimize by merging these 
+        func_def = func_def if func_def else ""
+        deps = deps if deps else ""
+        dummy_func = dummy_func if dummy_func else ""
+        hashed_func_deps_dummy = hash(f"{func_def}_{deps}_{dummy_func}")
+        key = f"{is_reference}_{is_synthetic}_{flags}_{hashed_func_deps_dummy}"
+        if idx:
+            key += f"_{idx}"
+        return key
 
-    def _get_value(self, is_reference, is_synthetic, flags, idx, func_def=None):
+    def _get_value(self, is_reference, is_synthetic, flags, idx, func_def=None, deps=None, dummy_func=None):
         return self.cache.get(
-            self.make_key(is_reference, is_synthetic, flags, idx, func_def)
+            self.make_key(is_reference, is_synthetic, flags, idx, func_def, deps, dummy_func)
         )
 
-    def _set_value(self, is_reference, is_synthetic, flags, idx, value, func_def=None):
-        self.cache[self.make_key(is_reference, is_synthetic, flags, idx, func_def)] = (
+    def _set_value(self, is_reference, is_synthetic, flags, idx, value, func_def=None, deps=None, dummy_func=None):
+        self.cache[self.make_key(is_reference, is_synthetic, flags, idx, func_def, deps, dummy_func)] = (
             value
         )
+        
+        
+## TODO Tomorrow
+# 1. make a binary cache
+# 2. make a test case cache
+# 3. share the binary and test case cache over all binaries, don't distinguish between reference / decompiled 
 
 
-class ReferenceCache(GenericCache):
-    """Cache for reference executables or test case outputs."""
+class TestCaseCache(GenericCache):
+    """Cache for  test case outputs."""
 
     def __init__(self):
         super().__init__()
 
     def get(self, is_synthetic, flags, idx, func_def=None):
-        # because it is reference, we shouldn't need to explicitly set the func_def
-        return self._get_value(False, is_synthetic, flags, idx, func_def=None)
+        return self._get_value(False, is_synthetic, flags, idx=idx, func_def=func_def, deps=None, dummy_func=None)
 
-    def set(self, is_synthetic, flags, idx, value, func_def=None):
-        # because it is reference, we shouldn't need to explicitly set the func_def
-        self._set_value(False, is_synthetic, flags, idx, value, func_def=None)
+    def set(self, is_synthetic, flags, idx, value, func_def=None): 
+        self._set_value(False, is_synthetic, flags, idx=idx, value=value, func_def=func_def, deps=None, dummy_func=None)
 
 
-class DecompiledCache(GenericCache):
-    """Cache for decompiled executables or test case outputs."""
+class BinaryCache(GenericCache):
+    """Cache for executables.
+    
+    As an optimization, we don't use the test case index, because its possible there are duplicate dummy funcs, so we can re-use 
+    the executable. The binary will be the same.... but the input via the test case input will be different.
+    
+    """
 
     def __init__(self):
         super().__init__()
 
-    def get(self, is_synthetic, flags, idx, func_def):
-        return self._get_value(True, is_synthetic, flags, idx, func_def)
+    def get(self, is_synthetic, flags, func_def=None, deps=None, dummy_func=None):
+        return self._get_value(True, is_synthetic, flags, idx=None, func_def=func_def, deps=deps, dummy_func=dummy_func)
 
-    def set(self, is_synthetic, flags, idx, value, func_def):
-        self._set_value(True, is_synthetic, flags, idx, value, func_def)
+    def set(self, is_synthetic, flags, value, func_def=None, deps=None, dummy_func=None):
+        self._set_value(True, is_synthetic, flags, idx=None, value=value, func_def=func_def, deps=deps, dummy_func=dummy_func)
+        
+        
+        
+class StorageCache: 
+    """Updated storage-based cache for binary files.
+    
+    Especially useful for storing object files for the harness + compiled reference executables. 
+    
+    """
 
+    def __init__(self, cache_root, exebench_row_path): 
+        self.cache_root = cache_root
+        if not os.path.exists(self.cache_root):
+            logger.warning(f"Cache root {self.cache_root} does not exist, creating it")
+            os.makedirs(self.cache_root)
+        self.exebench_row_path = exebench_row_path
+        self.cache_dir = self.make_dir()
+        if not os.path.exists(os.path.join(self.cache_dir, "cache.json")):
+            logger.debug(f"No cache.json found in {self.cache_dir}, creating new cache")
+            self.cache = {}
+        else: 
+            logger.debug(f"Loading cache from {self.cache_dir}")
+            with open(os.path.join(self.cache_dir, "cache.json"), "r") as f:
+                self.cache = json.load(f)
+                
+    def __len__(self): 
+        return len(self.cache)
+                
+    def _save_cache(self): 
+        logger.debug(f"Saving cache to {self.cache_dir}")
+        with open(os.path.join(self.cache_dir, "cache.json"), "w") as f:
+            json.dump(self.cache, f)
+            
+    def update_cache(self): 
+        self._save_cache()
+        
+    def make_dir(self): 
+        logger.debug(f"Making cache directory for {self.exebench_row_path}")
+        split_path = self.exebench_row_path.split("/")
+        first_two_dirs = "/".join(split_path[:2]) if len(split_path) > 2 else split_path[0]
+        remainder = "/".join(split_path[2:]).replace("/", "__")
+        row_dir = os.path.join(self.cache_root, first_two_dirs, remainder)
+        if not os.path.exists(row_dir):
+            logger.debug(f"Making cache directory for {self.exebench_row_path}")
+            os.makedirs(row_dir)
+        return row_dir
+        
+    def _make_key(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
+        key = f"synth={is_synthetic}_test_case_idx={test_case_idx}"
+        if flags:
+            key += f"_{flags}"
+        if func_def:
+            key += f"_{hash(func_def)}"
+        key += suffix
+        return key
+    
+    def cache_file(self, file_path, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
+        logger.debug(f"Caching file {file_path} for {self.exebench_row_path}")
+        key = self._make_key(is_synthetic, test_case_idx, flags, func_def, suffix)
+        file_dest = os.path.join(self.cache_dir, key)
+        shutil.copy(file_path, file_dest)
+        self.cache[key] = file_dest
+        self.update_cache()
+        
+    def get_file(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
+        logger.debug(f"Getting file for {self.exebench_row_path}")
+        key = self._make_key(is_synthetic, test_case_idx, flags, func_def, suffix)
+        file_path = self.cache.get(key)
+        if file_path:
+            logger.debug(f"Found file {file_path} for {self.exebench_row_path}")
+            return file_path
+        else: 
+            logger.debug(f"No file found for {self.exebench_row_path}")
+            return None
 
 class CompileAndLinkAssembler:
     """Class to compile and link code."""
@@ -272,7 +374,7 @@ class CompileAndLinkAssembler:
     @contextlib.contextmanager
     def _get_tmp_path(self, content=None, suffix=None, delete=True):
         """Create a temporary file with optional content."""
-        fd, path_str = tempfile.mkstemp(suffix=suffix)
+        fd, path_str = tempfile.mkstemp(suffix=suffix, dir=TMP_ROOT)
         os.close(fd)
 
         try:
@@ -406,7 +508,7 @@ def exebench_dict_to_dict(exebench_dict):
 class ExebenchEvaluator:
     """Evaluator for ExeBench data that handles both synthetic and real data."""
 
-    def __init__(self, exebench_row):
+    def __init__(self, exebench_row, cache_root = DEFAULT_CACHE_ROOT):
         """Initialize the evaluator with an ExeBench row.
 
         Args:
@@ -416,8 +518,13 @@ class ExebenchEvaluator:
         self.func_def = exebench_row.get("func_def")
         self.func_head_types = exebench_row.get("func_head_types")
         self.func_name = exebench_row.get("fname")
+        self.path = exebench_row.get("path")
+        self.cache_root = cache_root
+        self.exebench_row_path = exebench_row.get("path")
+            
 
         # Store data for both types
+        # import pdb; pdb.set_trace()
         self.synthetic = {
             "deps": exebench_row.get("synth_deps"),
             "io_pairs": exebench_row.get("synth_io_pairs"),
@@ -449,14 +556,25 @@ class ExebenchEvaluator:
         self.compiler = CompileAndLinkAssembler()
 
         # Cache for compiled executables
-        self._reference_exe_cache = ReferenceCache()
-        self._decompiled_exe_cache = DecompiledCache()
-        # Cache for test case outputs
-        self._reference_tc_cache = ReferenceCache()
-        self._decompiled_tc_cache = DecompiledCache()
+        self._exe_cache = BinaryCache()
+        self.exe_cache_hits = 0
+        # Cache for test case outputs+
+        self._tc_cache = TestCaseCache()
 
         # List to track temporary directories that need cleanup
         self._temp_dirs = []
+        
+        # Initialize cache
+        if self.cache_root: 
+            assert self.exebench_row_path is not None, f"exebench_row_path must be provided to initialize cache, this is stored in row['path'], the row is {self.row}"
+            self.storage_cache = StorageCache(self.cache_root, self.exebench_row_path)
+        else: 
+            self.storage_cache = None
+        self.storage_cache_hits = 0
+        
+    def reset_cache_hits(self):
+        self.exe_cache_hits = 0
+        self.storage_cache_hits = 0
 
     def get_available_data_types(self) -> List[str]:
         """Get the available data types for this row.
@@ -496,13 +614,13 @@ class ExebenchEvaluator:
         # import pdb; pdb.set_trace()
         # For reference compilations, use the class's func_def
         if is_reference:
-            func_def = self.func_def
-            cache = self._reference_exe_cache
+            func_def = self.func_def    
         else:
             # For decompiled, ensure func_def is provided
             if func_def is None:
-                raise ValueError("func_def must be provided for decompiled compilation")
-            cache = self._decompiled_exe_cache
+                raise ValueError("func_def must be provided for compilation")
+        
+        cache = self._exe_cache
 
         results = {}
         
@@ -515,12 +633,17 @@ class ExebenchEvaluator:
 
         for dt_name, is_synthetic in data_types_to_process:
             # Check if already in cache
+            deps = self.synthetic["deps"] if is_synthetic else self.real["deps"]
+            dummy_func = self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx] if is_synthetic else self.real["io_pairs"]["dummy_funcs"][dummy_func_idx]
+            
             executable_path = cache.get(
                 is_synthetic=True,
                 flags=compiler_flags,
-                idx=dummy_func_idx,
-                func_def=func_def if not is_reference else None,
+                deps=deps,
+                dummy_func=dummy_func,
+                func_def=func_def
             )
+            
 
             if not executable_path:
                 # executable_path = self._compile_implementation(
@@ -531,7 +654,9 @@ class ExebenchEvaluator:
                 #     self.synthetic["exe_wrapper"],
                 #     compiler_flags,
                 # )
-                executable_path = self._compile_separate_asm(
+                
+                # executable_path = self._compile_separate_asm(
+                executable_path = self._compile_decompiled_separate_asm(
                     decompiled_func=func_def,
                     is_synthetic=is_synthetic,
                     dummy_func_idx=dummy_func_idx,
@@ -539,21 +664,16 @@ class ExebenchEvaluator:
                     compile_timeout=compile_timeout,
                 )
                 # Add to cache
-                if is_reference:
-                    cache.set(
-                        is_synthetic=is_synthetic,
-                        flags=compiler_flags,
-                        idx=dummy_func_idx,
-                        value=executable_path,
-                    )
-                else:
-                    cache.set(
-                        is_synthetic=is_synthetic,
-                        flags=compiler_flags,
-                        idx=dummy_func_idx,
-                        value=executable_path,
-                        func_def=func_def,
-                    )
+                cache.set(
+                    is_synthetic=is_synthetic,
+                    flags=compiler_flags,
+                    deps=deps,
+                    dummy_func=dummy_func,
+                    value=executable_path,
+                    func_def=func_def,
+                )
+            else: 
+                self.exe_cache_hits += 1
 
             results[dt_name] = executable_path
 
@@ -612,7 +732,7 @@ class ExebenchEvaluator:
             f"func_def_length={len(decompiled_func) if decompiled_func else 0})"
         )
 
-        cache = self._decompiled_exe_cache
+        cache = self._exe_cache
         results = {}
 
         # Process each data type if available
@@ -623,16 +743,20 @@ class ExebenchEvaluator:
             data_types_to_process.append(("real", False))
 
         for dt_name, is_synthetic in data_types_to_process:
+            deps = self.synthetic["deps"] if is_synthetic else self.real["deps"]
+            dummy_func = self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx] if is_synthetic else self.real["io_pairs"]["dummy_funcs"][dummy_func_idx]
+            
             # Check if already in cache
             executable_path = cache.get(
                 is_synthetic=is_synthetic,
                 flags=compiler_flags,
-                idx=dummy_func_idx,
                 func_def=decompiled_func,
+                deps=deps,
+                dummy_func=dummy_func,
             )
 
             if not executable_path:
-                executable_path = self._compile_decompiled_separate(
+                executable_path = self._compile_decompiled_separate_asm(
                     decompiled_func=decompiled_func,
                     is_synthetic=is_synthetic,
                     dummy_func_idx=dummy_func_idx,
@@ -644,10 +768,13 @@ class ExebenchEvaluator:
                 cache.set(
                     is_synthetic=is_synthetic,
                     flags=compiler_flags,
-                    idx=dummy_func_idx,
                     value=executable_path,
                     func_def=decompiled_func,
+                    deps=deps,
+                    dummy_func=dummy_func,
                 )
+            else: 
+                self.exe_cache_hits += 1
 
             results[dt_name] = executable_path
 
@@ -674,7 +801,8 @@ class ExebenchEvaluator:
         data_dict = self.synthetic if is_synthetic else self.real
         
         # Create a temporary directory for compilation artifacts
-        output_dir = tempfile.mkdtemp(prefix="decompile_")
+        # output_dir = tempfile.mkdtemp(prefix="decompile_")
+        output_dir = tempfile.mkdtemp(prefix="decompile_", dir=TMP_ROOT)
         os.chmod(output_dir, 0o755)
         self._temp_dirs.append(output_dir)
         
@@ -737,27 +865,32 @@ class ExebenchEvaluator:
             
             # Compile implementation to object file
             impl_obj_path = os.path.join(output_dir, "impl.o")
-            impl_cmd = f"gcc -c -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
+            # Refactored: use list for command and shell=False
+            # impl_cmd = f"gcc -c -fcommon {flags} {include_paths} -o {impl_obj_path} {impl_file_path}"
+            impl_cmd = ["gcc", "-c", "-fcommon"] + flags.split() + include_paths.split() + ["-o", impl_obj_path, impl_file_path]
             try:
-                subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+                subprocess.run(impl_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (impl.o)")
             
             # Compile wrapper to object file
             # pytest.set_trace()
             wrapper_obj_path = os.path.join(output_dir, "wrapper.o")
-            wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
+            # Refactored: use list for command and shell=False
+            # wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} {include_paths} -o {wrapper_obj_path} {wrapper_file_path}"
+            wrapper_cmd = ["g++", "-c", "-fpermissive", "-fcommon"] + flags.split() + include_paths.split() + ["-o", wrapper_obj_path, wrapper_file_path]
             try:
-                subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+                subprocess.run(wrapper_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (wrapper.o)")
             
             # Step 4: Link object files
             executable_path = os.path.join(output_dir, "executable")
+            # Refactored: use list for command and shell=False
             # link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path} {wrapper_obj_path} {impl_obj_path}"
-            link_cmd = f"g++ -fpermissive -fcommon {flags} -o {executable_path}  {impl_obj_path} {wrapper_obj_path}"
+            link_cmd = ["g++", "-fpermissive", "-fcommon"] + flags.split() + ["-o", executable_path, impl_obj_path, wrapper_obj_path]
             try:
-                subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+                subprocess.run(link_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Linking timed out after {compile_timeout} seconds for function '{self.func_name}'")
             
@@ -809,6 +942,7 @@ class ExebenchEvaluator:
         except Exception as e:
             logger.error(
                 f"Unexpected error during decompiled function compilation for '{self.func_name}': "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
                 f"{e} ({type(e).__name__}) "
                 f"(synthetic={is_synthetic}, dummy_idx={dummy_func_idx}, "
                 f"flags={compiler_flags}, output_dir={output_dir})"
@@ -860,37 +994,60 @@ class ExebenchEvaluator:
             func_signature = avoid_builtin_conflicts_content(func_signature)
             wrapper = data_dict["exe_wrapper"]
             
-            # Step 1: Create the c_deps.c file 
-            c_deps_file_path = os.path.join(output_dir, "c_deps.c")
-            # extern {func_signature};
             
-            # if it doesn't start with extern, add it
-            if not re.search(r"^\s*extern\s+", func_signature):
-                func_signature = f"extern {func_signature}"
+            flags = compiler_flags or "-O0"
+            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
             
-            
-            c_deps_str = f"""
-// Forward declarations and type definitions
-{deps}
+            if self.storage_cache is not None and (wrapper_object_file_path := self.storage_cache.get_file(is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = ".o")):
+                logger.info(f"Found cached object files for {self.exebench_row_path}")
+                self.storage_cache_hits += 1
+            else: 
+                # Step 1: Create the c_deps.c file 
+                c_deps_file_path = os.path.join(output_dir, "c_deps.c")
+                # extern {func_signature};
+                
+                # if it doesn't start with extern, add it
+                if not re.search(r"^\s*extern\s+", func_signature):
+                    func_signature = f"extern {func_signature}"
+                
+                
+                c_deps_str = f"""
+    // Forward declarations and type definitions
+    {deps}
 
-// Dummy function implementations
-{dummy_func}
+    // Dummy function implementations
+    {dummy_func}
 
-// Function declaration (correct signature)
-{func_signature}; 
-"""
-            with open(c_deps_file_path, "w") as f:
-                f.write(c_deps_str)
+    // Function declaration (correct signature)
+    {func_signature}; 
+    """
+                with open(c_deps_file_path, "w") as f:
+                    f.write(c_deps_str)
+                
+                # Step 2: Create wrapper file with correct function signature
+                wrapper_file_path = os.path.join(output_dir, "wrapper.cpp")
+                wrapper_str = re.sub(
+                        r'extern\s\"C\"\s\{\s.*\s\}', 'extern "C" \n{\n#include "' + c_deps_file_path + '"\n}\n',
+                        wrapper) # replace tmp path            
+                with open(wrapper_file_path, "w") as f:
+                    f.write(wrapper_str)
+                    
+                # Step 3: Compile the wrapper file to an object file
+                ## NOTE: currently we're overriding the flags with -O3, because the wrapper is not used for decompilation
+                ## So as a result, we're compiling the wrapper once optimized and we can re-use the optimized version later 
+                wrapper_object_file_path = os.path.join(output_dir, "wrapper.o")
+                wrapper_cmd = f"g++ -c -fpermissive -fcommon {flags} -O3 {include_paths} -o {wrapper_object_file_path} {wrapper_file_path}"
+                try:
+                    subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+                    if self.storage_cache is not None:
+                        self.storage_cache.cache_file(wrapper_object_file_path, is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = ".o")
+                        logger.info(f"Cached object file for {self.exebench_row_path} to {self.storage_cache.get_file(is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = '.o')}")
+                    
+                except subprocess.TimeoutExpired:
+                    raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (wrapper.o)")
+                
             
-            # Step 2: Create wrapper file with correct function signature
-            wrapper_file_path = os.path.join(output_dir, "wrapper.cpp")
-            wrapper_str = re.sub(
-                    r'extern\s\"C\"\s\{\s.*\s\}', 'extern "C" \n{\n#include "' + c_deps_file_path + '"\n}\n',
-                    wrapper) # replace tmp path            
-            with open(wrapper_file_path, "w") as f:
-                f.write(wrapper_str)
-            
-            # Step 3: Write the implementation file, compile, then obtain the assembly
+            # Step 4: Write the implementation file, compile, then obtain the assembly
             impl_file_path = os.path.join(output_dir, "impl.c")
             impl_asm_file_path = os.path.join(output_dir, "impl.s")
             
@@ -905,11 +1062,8 @@ class ExebenchEvaluator:
             with open(impl_file_path, "w") as f:
                 f.write(impl_str)
             
-            # Step 3: Compile both files to object files
-            flags = compiler_flags or "-O0"
-            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
             
-            # Step 4: Compile the implementation file to assembly
+            # Step 5: Compile the implementation file to assembly
             impl_cmd = f"gcc -S -fcommon {flags} -o {impl_asm_file_path} {impl_file_path}"
             try:
                 assert os.path.exists(impl_file_path), f"Implementation file {impl_file_path} does not exist"
@@ -917,7 +1071,7 @@ class ExebenchEvaluator:
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Assembly compilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
             
-            # Step 5: Modify the assembly to make the function globally visible
+            # Step 6: Modify the assembly to make the function globally visible
             with open(impl_asm_file_path, "r") as f:
                 impl_asm_str = f.read()
             
@@ -933,15 +1087,15 @@ class ExebenchEvaluator:
                 with open(impl_asm_file_path, "w") as f:
                     f.write(impl_asm_str)
             
-            # Step 6: Compile everything to an executable
+            # Step 8: Compile everything to an executable
             executable_path = os.path.join(output_dir, "executable")
-            link_cmd = f"g++ -fpermissive -fcommon {flags} {include_paths} -o {executable_path}  {impl_asm_file_path} {wrapper_file_path}"
+            link_cmd = f"g++ -fpermissive -fcommon {flags} {include_paths} -o {executable_path} {wrapper_object_file_path} {impl_asm_file_path}"
             try:
                 subprocess.run(link_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Final linking timed out after {compile_timeout} seconds for function '{self.func_name}'")
             
-            # Step 7: Make executable
+            # Step 9: Make executable
             os.chmod(executable_path, 0o755)
                 
             logger.debug(
@@ -1075,28 +1229,34 @@ class ExebenchEvaluator:
                 merged_flags = optimize_level
         else:
             merged_flags = optimize_level
+            
+        storage_suffix = f".for_decompilation.{optimize_level}.exe"
+            
+            
+        if self.storage_cache is not None and (exe_path := self.storage_cache.get_file(data_type, is_synthetic=False, compiler_flags=merged_flags, func_def=func_def, suffix = storage_suffix)):
+            logger.info(f"Found cached executable for {self.exebench_row_path}")
+        else:
 
-        # Instead of creating a completely new file with just the function, we'll use the
-        # _compile_implementation method which properly handles all dependencies
-        # This ensures that all required functions and symbols are linked correctly
-        # Prepare a minimal wrapper that skips the test harness but provides necessary dependencies
-        minimal_wrapper = f"""
-// Include all the dependencies and declarations
-{deps}
+            # Instead of creating a completely new file with just the function, we'll use the
+            # _compile_implementation method which properly handles all dependencies
+            # This ensures that all required functions and symbols are linked correctly
+            # Prepare a minimal wrapper that skips the test harness but provides necessary dependencies
+            minimal_wrapper = f"""
+    // Include all the dependencies and declarations
+    {deps}
 
-// Include dummy functions (needed for references like SCC_InitChannel)
-{dummy_funcs}
+    // Include dummy functions (needed for references like SCC_InitChannel)
+    {dummy_funcs}
 
-// Main function implementation
-{func_def}
+    // Main function implementation
+    {func_def}
 
-// Simple main function without test harness
-int main() {{
-    // Blank main for decompilation purposes
-    return 0;
-}}
-        """
-
+    // Simple main function without test harness
+    int main() {{
+        // Blank main for decompilation purposes
+        return 0;
+    }}
+            """
         # Create a temporary directory for compilation
         output_dir = tempfile.mkdtemp(prefix="decompile_")
         temp_file_path = None  # Initialize to handle potential errors
@@ -1114,86 +1274,115 @@ int main() {{
             include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
             cmd = f"gcc {merged_flags} -fcommon {include_paths} -o {exe_path} {temp_file_path}"
 
+
             try:
-                process = subprocess.run(
-                    cmd,
-                    shell=True,
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=compile_timeout,
+                # Compile using standard compilation approach to handle all dependencies
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".c", delete=False
+                ) as temp_file:
+                    temp_file_path = temp_file.name
+                    temp_file.write(minimal_wrapper)
+
+                # Compile the file
+                exe_path = os.path.join(output_dir, "decompile_target")
+                include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
+                cmd = f"gcc {merged_flags} -fpermissive -fcommon {include_paths} -o {exe_path} {temp_file_path}"
+
+                try:
+                    process = subprocess.run(
+                        cmd,
+                        shell=True,
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=compile_timeout,
+                    )
+                except subprocess.TimeoutExpired:
+                    raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
+                    
+                if strip:
+                    subprocess.run(f"strip {exe_path}", shell=True, check=True)
+
+
+                # Strip debug symbols but keep the primary function symbol
+                # Disabled because we don't want to strip the stub functions either...
+                #strip_cmd = f"strip --keep-symbol={self.func_name} {exe_path}"
+                #subprocess.run(strip_cmd, shell=True, check=True)
+
+                # Make the executable file readable by the user
+                os.chmod(exe_path, 0o755)
+
+                # Clean up the temporary file
+                os.remove(temp_file_path)
+
+            except subprocess.CalledProcessError as e:
+                logger.error(
+                    f"Compilation failed for decompilation target '{self.func_name}': "
+                    f"Command '{e.cmd}' returned code {e.returncode}. "
+                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                    f"(data_type={data_type}, flags={compiler_flags}, "
+                    f"optimize_level={optimize_level}, output_dir={output_dir})"
+                    f"********* minimal_wrapper *********"
+                    f"{minimal_wrapper}"
                 )
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
+                # Clean up directory and temporary file in case of errors
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                    except OSError:
+                        pass
+                if os.path.exists(output_dir):
+                    shutil.rmtree(output_dir)
+                raise RuntimeError(
+                    f"Compilation failed for decompilation target '{self.func_name}': "
+                    f"Command '{e.cmd}' returned code {e.returncode}. "
+                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+                    f"********* minimal_wrapper *********"
+                    f"{minimal_wrapper}"
+                ) from e
+            except (OSError, IOError) as e:
+                logger.error(
+                    f"File system error during decompilation target compilation for '{self.func_name}': {e} "
+                    f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
+                    f"output_dir={output_dir}, temp_file={temp_file_path})"
+                )
+                # Clean up directory and temporary file in case of errors
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                    except OSError:
+                        pass
+                if os.path.exists(output_dir):
+                    shutil.rmtree(output_dir)
+                raise RuntimeError(f"File system error during compilation: {e}") from e
+            except Exception as e:
+                logger.error(
+                    f"Unexpected error during decompilation target compilation for '{self.func_name}': "
+                    f"{e} ({type(e).__name__}) "
+                    f"(data_type={data_type}, flags={compiler_flags}, "
+                    f"optimize_level={optimize_level}, output_dir={output_dir})"
+                )
+                # Clean up directory and temporary file in case of errors
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                    except OSError:
+                        pass
+                if os.path.exists(output_dir):
+                    shutil.rmtree(output_dir)
+                raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
 
-            if strip:
-                subprocess.run(f"strip {exe_path}", shell=True, check=True)
-
-            # Make the executable file readable by the user
-            os.chmod(exe_path, 0o755)
-
-            # Clean up the temporary file
-            os.remove(temp_file_path)
-
-        except subprocess.CalledProcessError as e:
-            logger.error(
-                f"Compilation failed for decompilation target '{self.func_name}': "
-                f"Command '{e.cmd}' returned code {e.returncode}. "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
-                f"(data_type={data_type}, flags={compiler_flags}, "
-                f"optimize_level={optimize_level}, output_dir={output_dir})"
-                f"********* minimal_wrapper *********"
-                f"{minimal_wrapper}"
-            )
-            # Clean up directory and temporary file in case of errors
-            if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    pass
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(
-                f"Compilation failed for decompilation target '{self.func_name}': "
-                f"Command '{e.cmd}' returned code {e.returncode}. "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
-                f"********* minimal_wrapper *********"
-                f"{minimal_wrapper}"
-            ) from e
-        except (OSError, IOError) as e:
-            logger.error(
-                f"File system error during decompilation target compilation for '{self.func_name}': {e} "
-                f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
-                f"output_dir={output_dir}, temp_file={temp_file_path})"
-            )
-            # Clean up directory and temporary file in case of errors
-            if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    pass
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(f"File system error during compilation: {e}") from e
-        except Exception as e:
-            logger.error(
-                f"Unexpected error during decompilation target compilation for '{self.func_name}': "
-                f"{e} ({type(e).__name__}) "
-                f"(data_type={data_type}, flags={compiler_flags}, "
-                f"optimize_level={optimize_level}, output_dir={output_dir})"
-            )
-            # Clean up directory and temporary file in case of errors
-            if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    pass
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
-
-        # Track this directory for later cleanup
-        self._temp_dirs.append(output_dir)
+            # Track this directory for later cleanup
+            self._temp_dirs.append(output_dir)
+            
+            if self.storage_cache is not None:
+                self.storage_cache.cache_file(
+                    data_type=data_type,
+                    is_synthetic=False,
+                    compiler_flags=merged_flags,
+                    func_def=func_def,
+                    suffix = storage_suffix,
+                )
 
         return Path(exe_path)
 
@@ -1351,15 +1540,14 @@ int main() {{
             Dictionary mapping data type to output for this test case
         """
 
-        # import pdb; pdb.set_trace()
-        # Select the appropriate cache for test case outputs
         if is_reference:
-            tc_cache = self._reference_tc_cache
+            func_def = self.func_def
         else:
             # For decompiled, ensure func_def is provided
             if func_def is None:
                 raise ValueError("func_def must be provided for decompiled compilation")
-            tc_cache = self._decompiled_tc_cache
+
+        tc_cache = self._tc_cache
 
         results = {
         }
@@ -1381,7 +1569,7 @@ int main() {{
                 is_synthetic=is_synthetic,
                 flags=compiler_flags,
                 idx=test_case_idx,
-                func_def=func_def if not is_reference else None,
+                func_def=func_def
             )
 
             if cached_output:
@@ -1436,22 +1624,13 @@ int main() {{
             run_time += _run_time
 
             # Add to output cache
-            if is_reference:
-                tc_cache.set(
-                    is_synthetic=is_synthetic,
-                    flags=compiler_flags,
-                    idx=test_case_idx,
-                    value=output,
-                    func_def=None,  # Pass None for reference implementation
-                )
-            else:
-                tc_cache.set(
-                    is_synthetic=is_synthetic,
-                    flags=compiler_flags,
-                    idx=test_case_idx,
-                    value=output,
-                    func_def=func_def,
-                )
+            tc_cache.set(
+                is_synthetic=is_synthetic,
+                flags=compiler_flags,
+                idx=test_case_idx,
+                value=output,
+                func_def=func_def,
+            )
 
             results[dt] = output
 
@@ -1485,6 +1664,11 @@ int main() {{
             "run_time": 0,
             "compilation_failed": False,
             "run_failed": False,
+            "total_test_cases": 0,
+            "total_exe_cache_hits": 0,
+            "total_storage_cache_hits": 0,
+            "pct_exe_cache_hits": 0,
+            "pct_storage_cache_hits": 0,
         }
 
         # Determine which test cases to run for each data type
@@ -1531,10 +1715,20 @@ int main() {{
                 results["compilation_failed"] = results["compilation_failed"] or compilation_failed
                 results["run_failed"] = results["run_failed"] or run_failed
                 if dt in output:
-                    dt_results[str(idx)] = output[dt]
+                    dt_results[str(idx)] = output[dt]            
+                    
+            results["total_test_cases"] += len(indices)
+            results["total_exe_cache_hits"] += self.exe_cache_hits
+            results["total_storage_cache_hits"] += self.storage_cache_hits
+                    
+            self.reset_cache_hits()
 
             if dt_results != {}:
                 results[dt] = dt_results
+                
+        results["pct_exe_cache_hits"] = results["total_exe_cache_hits"] / results["total_test_cases"] * 100.0
+        results["pct_storage_cache_hits"] = results["total_storage_cache_hits"] / results["total_test_cases"] * 100.0
+
 
         return results
 
@@ -1613,20 +1807,49 @@ int main() {{
         # Create output file path
         output_path = input_path.replace(".json", "-out.json")
 
+        # Resource limits from environment variables (with sensible defaults)
+        max_mem_mb = int(os.environ.get("EXEBENCH_MAX_MEM_MB", 50))  # 50 MB default
+        max_mem_bytes = max_mem_mb * 1024 * 1024
+        max_cpu_seconds = int(os.environ.get("EXEBENCH_MAX_CPU_SEC", 20))  # 20 seconds CPU time
+        max_nproc = int(os.environ.get("EXEBENCH_MAX_NPROC", 5))  # 5 processes
+
+        import signal
+
+        def set_limits():
+            # Set memory limit
+            resource.setrlimit(resource.RLIMIT_AS, (max_mem_bytes, max_mem_bytes))
+            # Set CPU time limit
+            resource.setrlimit(resource.RLIMIT_CPU, (max_cpu_seconds, max_cpu_seconds))
+            # Set number of processes limit
+            resource.setrlimit(resource.RLIMIT_NPROC, (max_nproc, max_nproc))
+            # Start new process group
+            os.setsid()
+
         try:
             # Run the executable
-            cmd = f"{executable} {input_path} {output_path}"
+            cmd = [str(executable), str(input_path), str(output_path)]
+            process = None
             try:
-                subprocess.run(
+                process = subprocess.Popen(
                     cmd,
-                    shell=True,
-                    check=True,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    timeout=run_timeout,
+                    preexec_fn=set_limits,
                 )
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"Test case execution timed out after {run_timeout} seconds for function '{self.func_name}'")
+                try:
+                    stdout, stderr = process.communicate(timeout=run_timeout)
+                except subprocess.TimeoutExpired:
+                    # Kill the whole process group
+                    if process and process.pid:
+                        try:
+                            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                        except Exception as kill_exc:
+                            logger.error(f"Failed to kill process group: {kill_exc}")
+                    raise TimeoutError(f"Test case execution timed out after {run_timeout} seconds for function '{self.func_name}'")
+                if process.returncode != 0:
+                    raise RuntimeError(f"Test case process failed with return code {process.returncode}.\nstdout: {stdout.decode('utf-8')}\nstderr: {stderr.decode('utf-8')}")
+            except Exception as e:
+                raise  # Will be caught below
 
             # Read the output
             with open(output_path, "r") as f:
@@ -2309,10 +2532,8 @@ int main() {{
         """Clear the cache of compiled executables and clean up temporary directories."""
         # Clear the specialized caches
         for cache_obj in [
-            self._reference_exe_cache,
-            self._decompiled_exe_cache,
-            self._reference_tc_cache,
-            self._decompiled_tc_cache,
+            self._exe_cache,
+            self._tc_cache,
         ]:
             for item_value in cache_obj.cache.values():
                 # Only attempt to remove if it's a Path object and exists

@@ -3,10 +3,22 @@ import pprint
 import json
 import re
 from datasets import load_dataset
-from src.utils.exebench import ExebenchEvaluator, diff_io, exebench_dict_to_dict
+from src.utils.exebench import diff_io, exebench_dict_to_dict
+# from src.utils.exebench_new_draft_715 import ExebenchEvaluator, StorageCache
+from src.utils.exebench import ExebenchEvaluator, StorageCache
+import tempfile
+import shutil
+import os
+import glob
+import time
+import logging
+
+logging.basicConfig(level=logging.DEBUG)
+logger = logging.getLogger(__name__)
 
 SKIP_SYNTH_TESTS = False
 SKIP_REAL_TESTS = False
+
 
 class TestExebenchEvaluator:
     @pytest.fixture
@@ -207,6 +219,15 @@ class TestExebenchEvaluator:
         print("--- Decompiled Output (Real Data, Test Case 0) ---")
         print(json.dumps(dec_output_data, indent=2))
         print("--- End Outputs ---\n")
+        
+        from pprint import pprint
+        print("\n--- Real Output Data ---")
+        pprint(ref_outputs['real'])
+        print("--- End Real Output Data ---\n")
+        
+        print("\n--- Decompiled Output Data ---")
+        pprint(dec_outputs['real'])
+        print("--- End Decompiled Output Data ---\n")
         
         for i in range(len(ref_outputs['real'])): 
             key = str(i)
@@ -639,6 +660,7 @@ class TestExebenchEvaluator:
             evaluator.clear_cache()
             raise e
 
+
     @pytest.mark.skipif(SKIP_REAL_TESTS, reason="Skipping real tests")
     def test_get_bytes_reference_real(self, exebench_real_row):
         """Test get_bytes for the reference 'real' data and print its output."""
@@ -658,3 +680,150 @@ class TestExebenchEvaluator:
         expected_output = b'\xf3\x0f\x1e\xfaUH\x89\xe5H\x89}\xf8\x89u\xf4\x8bE\xf4Hc\xd0Hi\xd2gfffH\xc1\xea \xc1\xfa\x02\xc1\xf8\x1f\x89\xc1\x89\xd0)\xc8\x83\xc00\x89\xc2H\x8bE\xf8\x88\x10\x8bU\xf4Hc\xc2Hi\xc0gfffH\xc1\xe8 \xc1\xf8\x02\x89\xd6\xc1\xfe\x1f)\xf0\x89\xc1\x89\xc8\xc1\xe0\x02\x01\xc8\x01\xc0\x89\xd1)\xc1\x89\xc8\x8dP0H\x8bE\xf8H\x83\xc0\x01\x88\x10\x90]\xc3\xf3'
 
         assert expected_output == bytes, "Bytes should match expected output."
+
+class TestStorageCache:
+    @pytest.fixture
+    def exebench_row(self):
+        """Load a sample row from ExeBench dataset."""
+        dataset = load_dataset('jordiae/exebench', split='test_synth')
+        return dataset[0]
+
+    @pytest.fixture
+    def exebench_real_row(self):
+        """Load the first sample row from ExeBench 'test_real' split."""
+        dataset = load_dataset('jordiae/exebench', split='test_real')
+        # Directly return the first row. The test will validate if it's usable.
+        if len(dataset) == 0:
+            pytest.skip("'test_real' split is empty.")
+            return None
+        return dataset[0]
+    
+    
+    def test_storage_cache_basic(self):
+        with tempfile.TemporaryDirectory() as cache_root:
+            exebench_row_path = "project_org/project_repo/this/should/not/be/dirs/object_file.o"
+            cache = StorageCache(cache_root, exebench_row_path)
+            # Create a dummy file to cache
+            dummy_file = os.path.join(cache_root, "dummy.txt")
+            with open(dummy_file, "w") as f:
+                f.write("hello world")
+            # Cache the file
+            _start_time = time.time()
+            cache.cache_file(dummy_file, is_synthetic=True, test_case_idx=0, flags="-O0", func_def="funcdef", suffix=".o")
+            # Retrieve the file
+            cached_path = cache.get_file(is_synthetic=True, test_case_idx=0, flags="-O0", func_def="funcdef", suffix=".o")
+            _end_time = time.time()
+            first_time = _end_time - _start_time
+            logger.info(f"Cached Path for {exebench_row_path} is {cached_path}; store / retrieve time: {first_time}s")
+            assert cached_path is not None
+            assert os.path.exists(cached_path)
+            with open(cached_path) as f:
+                assert f.read() == "hello world"
+            # Check persistence
+            _start_time = time.time()
+            cache2 = StorageCache(cache_root, exebench_row_path)
+            cached_path2 = cache2.get_file(is_synthetic=True, test_case_idx=0, flags="-O0", func_def="funcdef", suffix=".o")
+            _end_time = time.time()
+            second_time = _end_time - _start_time
+            logger.info(f"Cached Path for {exebench_row_path} is {cached_path}; store / retrieve time: {second_time}s")
+            assert cached_path2 == cached_path
+            assert second_time < first_time
+
+    def test_storage_cache_key_uniqueness(self):
+        with tempfile.TemporaryDirectory() as cache_root:
+            exebench_row_path = "project_org/project_repo/this/should/not/be/dirs/object_file.o"
+            cache = StorageCache(cache_root, exebench_row_path)
+            dummy_file1 = os.path.join(cache_root, "dummy1.txt")
+            with open(dummy_file1, "w") as f:
+                f.write("foobar baz header, funcdef1\n")
+            dummy_file2 = os.path.join(cache_root, "dummy2.txt")
+            with open(dummy_file2, "w") as f:
+                f.write("foobar baz header, funcdef2\n")
+            # cache file path logic doesn't depend on the contents, so we'll expect different keys but 2 contents
+            # we expect a separate file in the cache for each unique key
+            cache.cache_file(dummy_file1, True, 0, "-O0", "funcdef1", ".o")
+            cache.cache_file(dummy_file2, True, 0, "-O0", "funcdef2", ".o")
+            cache.cache_file(dummy_file1, True, 0, "-O2", "funcdef1", ".o")
+            cache.cache_file(dummy_file1, True, 1, "-O2", "funcdef1", ".o")
+            cache.cache_file(dummy_file2, False, 0, "-O2", "funcdef2", ".o")
+            
+            _f1 = cache.get_file(True, 0, "-O0", "funcdef1", ".o")
+            logger.info(f"File 1 with key synth=True_test_case_idx=0_flags=-O0_funcdef1.o is {_f1}")
+            with open(_f1) as f:
+                assert f.read() == "foobar baz header, funcdef1\n"
+            _f2 = cache.get_file(True, 0, "-O0", "funcdef2", ".o")
+            logger.info(f"File 2 with key synth=True_test_case_idx=0_flags=-O0_funcdef2.o is {_f2}")
+            with open(_f2) as f:
+                assert f.read() == "foobar baz header, funcdef2\n"
+            _f3 = cache.get_file(True, 0, "-O2", "funcdef1", ".o")
+            logger.info(f"File 3 with key synth=True_test_case_idx=0_flags=-O2_funcdef1.o is {_f3}")
+            with open(_f3) as f:
+                assert f.read() == "foobar baz header, funcdef1\n"
+            _f4 = cache.get_file(True, 1, "-O2", "funcdef1", ".o")
+            logger.info(f"File 4 with key synth=True_test_case_idx=1_flags=-O2_funcdef1.o is {_f4}")
+            with open(_f4) as f:
+                assert f.read() == "foobar baz header, funcdef1\n"
+            _f5 = cache.get_file(False, 0, "-O2", "funcdef2", ".o")
+            logger.info(f"File 5 with key synth=False_test_case_idx=0_flags=-O2_funcdef2.o is {_f5}")
+            with open(_f5) as f:
+                assert f.read() == "foobar baz header, funcdef2\n"
+            logger.info(f"Cached files: {_f1}, {_f2}, {_f3}, {_f4}, {_f5}")
+            assert len(set([_f1, _f2, _f3, _f4, _f5])) == 5, f"Cached file paths should be unique, but got {_f1}, {_f2}, {_f3}, {_f4}, {_f5}"
+            logger.info(f"all files are unique, cache length: {len(cache)}")
+            logger.info(f"All the contents are correct")
+            # assert cache.get_file(True, 0, "-O0", "funcdef1", ".o") is not None
+            # assert cache.get_file(True, 1, "-O2", "funcdef2", ".o") is not None
+            # assert cache.get_file(True, 0, "-O0", "funcdef2", ".o") is None
+
+    @pytest.mark.skipif(SKIP_SYNTH_TESTS, reason="Skipping synthetic tests")
+    def test_compile_decompiled_storage_cache_speedup(self, exebench_row):
+        """Test that using a temp cache root, the second compile_decompiled call is much faster and cache files are created.
+        Uses the new ExebenchEvaluator from exebench_new_draft_715 to support cache_root argument."""
+        import tempfile
+        import time
+        import glob
+        with tempfile.TemporaryDirectory() as cache_root:
+            evaluator = ExebenchEvaluator(exebench_row, cache_root=cache_root)
+            assert evaluator.storage_cache is not None, "Evaluator should have a storage cache"
+            func_def = exebench_row.get('func_def')
+            # First compilation (should be slow)
+            t0 = time.time()
+            executables1 = evaluator.compile_decompiled(
+                func_def,
+                data_type='synthetic',
+                dummy_func_idx=0
+            )
+            t1 = time.time()
+            # Second compilation (should be fast, use cache)
+            executables2 = evaluator.compile_decompiled(
+                func_def,
+                data_type='synthetic',
+                dummy_func_idx=0
+            )
+            t2 = time.time()
+            # Check that both return the same path
+            assert executables1['synthetic'] == executables2['synthetic']
+            cache_dir = evaluator.storage_cache.cache_dir
+            import os, glob
+            # import pdb; pdb.set_trace()
+            cache_files = list(glob.glob(os.path.join(cache_dir, '*')))
+            logging.info(f"First compile time: {t1-t0:.3f}s, Second compile time: {t2-t1:.3f}s, Cache files: {len(cache_files)}")
+            assert (t2-t1) < (t1-t0) * 0.5 or (t2-t1) < 0.5  # Should be much faster or at least 0.5s
+            # check that we can get the contents 
+            cached_file = evaluator.storage_cache.get_file(is_synthetic=True, test_case_idx=0, flags="-O0", func_def=func_def, suffix=".o")
+            assert cached_file is not None, f"Cached file should exist, but got {cached_file}"
+            glob_results = glob.glob(cache_dir + "/*")
+            logging.info(f"Cache directory contents: {glob_results}")
+            json_file = [f for f in glob_results if f.endswith(".json")][0]
+            object_file = [f for f in glob_results if f.endswith(".o")][0]
+            assert len(glob.glob(cache_dir + "/*")) == 2, f"Cache directory should have 2 files, the json and the object file, but got {len(glob.glob(cache_dir + '/*'))}"
+            assert os.path.exists(json_file), f"JSON file should exist, but got {json_file}"
+            assert os.path.exists(object_file), f"Object file should exist, but got {object_file}"
+            with open(json_file) as f:
+                json_contents = json.load(f)
+            logging.info(f"JSON contents: {json_contents}")
+            json_first_key = list(json_contents.keys())[0] 
+            _key = evaluator.storage_cache._make_key(is_synthetic=True, test_case_idx=0, flags="-O0", func_def=func_def, suffix=".o")
+            assert json_first_key == _key, f"JSON file should have key {_key}, but got {json_first_key}"
+            assert json_contents[json_first_key] == object_file, f"JSON file should have value {object_file}, but got {json_contents[json_first_key]}"
+
