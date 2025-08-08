@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Shared configuration
-PREFIX=results_asm_compile
+PREFIX=results_asm_compile_caching_strip
 DECOMPILE_OPT_FLAGS=""
 STRIP_DECOMPILE_OPT_FLAGS="-O0,-O2"
 GET_REFERENCE_OUTPUTS=False
