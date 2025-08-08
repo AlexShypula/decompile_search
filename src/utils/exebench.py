@@ -990,7 +990,10 @@ class ExebenchEvaluator:
         os.chmod(output_dir, 0o755)
         self._temp_dirs.append(output_dir)
         
+        impl_str = "// No implementation assembly; potentially compilation failed before the assembly was generated"
         impl_asm_str = "// No implementation assembly; potentially compilation failed before the assembly was generated"
+        c_deps_str = "// No c_deps; potentially compilation failed before the c_deps were generated"
+        wrapper_str = "// No wrapper; potentially compilation failed before the wrapper was generated"
         
         try:
             # Extract components
@@ -1008,7 +1011,7 @@ class ExebenchEvaluator:
             flags = compiler_flags or "-O0"
             include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
             
-            if self.storage_cache is not None and (wrapper_object_file_path := self.storage_cache.get_file(is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = ".o")):
+            if self.storage_cache is not None and (wrapper_object_file_path := self.storage_cache.get_file(is_synthetic=is_synthetic, test_case_idx=dummy_func_idx, flags=flags, func_def=decompiled_func, suffix = ".o")):
                 logger.info(f"Found cached object files for {self.exebench_row_path}")
                 self.storage_cache_hits += 1
                 c_deps_str = "C deps not available, cached object file used"
@@ -1052,13 +1055,12 @@ class ExebenchEvaluator:
                 try:
                     subprocess.run(wrapper_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
                     if self.storage_cache is not None:
-                        self.storage_cache.cache_file(wrapper_object_file_path, is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = ".o")
-                        logger.info(f"Cached object file for {self.exebench_row_path} to {self.storage_cache.get_file(is_synthetic, dummy_func_idx, flags, func_def=decompiled_func, suffix = '.o')}")
+                        self.storage_cache.cache_file(wrapper_object_file_path, is_synthetic=is_synthetic, test_case_idx=dummy_func_idx, flags=flags, func_def=decompiled_func, suffix = ".o")
+                        logger.info(f"Cached object file for {self.exebench_row_path} to {self.storage_cache.get_file(is_synthetic=is_synthetic, test_case_idx=dummy_func_idx, flags=flags, func_def=decompiled_func, suffix = '.o')}")
                     
                 except subprocess.TimeoutExpired:
                     raise TimeoutError(f"Compilation timed out after {compile_timeout} seconds for function '{self.func_name}' (wrapper.o)")
                 
-            
             # Step 4: Write the implementation file, compile, then obtain the assembly
             impl_file_path = os.path.join(output_dir, "impl.c")
             impl_asm_file_path = os.path.join(output_dir, "impl.s")
@@ -1242,10 +1244,13 @@ class ExebenchEvaluator:
         else:
             merged_flags = optimize_level
             
-        storage_suffix = f".for_decompilation.{optimize_level}.exe"
+        storage_suffix = f".for_decompilation.{optimize_level}"
+        if strip:
+            storage_suffix += ".stripped"
+        storage_suffix += ".exe"
             
             
-        if self.storage_cache is not None and (exe_path := self.storage_cache.get_file(data_type, is_synthetic=False, compiler_flags=merged_flags, func_def=func_def, suffix = storage_suffix)):
+        if self.storage_cache is not None and (exe_path := self.storage_cache.get_file(is_synthetic=False, test_case_idx=0, flags=merged_flags, func_def=func_def, suffix = storage_suffix)):
             logger.info(f"Found cached executable for {self.exebench_row_path}")
         else:
 
@@ -1377,9 +1382,10 @@ class ExebenchEvaluator:
         
         if self.storage_cache is not None:
             self.storage_cache.cache_file(
-                data_type=data_type,
+                file_path=exe_path,
                 is_synthetic=False,
-                compiler_flags=merged_flags,
+                test_case_idx=0, 
+                flags=merged_flags,
                 func_def=func_def,
                 suffix = storage_suffix,
             )

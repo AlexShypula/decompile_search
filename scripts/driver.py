@@ -17,9 +17,10 @@ import os
 import contextlib
 import joblib
 from tqdm import tqdm
+import functools
 
-DECOMPILE_BINARY_FLAGS = ["-O0", "-O2"]
-DECOMPILE_STRIP_BINARY_FLAGS = [] ## CURRENTLY NOT DECOMPILING STRIPPED BINARIES
+# DECOMPILE_BINARY_FLAGS = ["-O0", "-O2"]
+# DECOMPILE_STRIP_BINARY_FLAGS = [] ## CURRENTLY NOT DECOMPILING STRIPPED BINARIES
 
 
 def setup_logging(debug=False, log_file=None):
@@ -54,7 +55,7 @@ def setup_logging(debug=False, log_file=None):
     exebench_logger.setLevel(level)
     
     
-def process_single_row(row_data):
+def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags, get_reference_outputs=True):
     row, idx = row_data
     all_results = {
         "row_index": idx,
@@ -140,7 +141,7 @@ def process_single_row(row_data):
                 logger.error(f"Compile for decompilation failed for {all_results['fname']}: {e}")
             ## Only Decompile O0 and O2
             func_range = all_results.get(f"function_range_{optimize_level}")
-            if binary_path is not None and optimize_level in DECOMPILE_BINARY_FLAGS:
+            if binary_path is not None and optimize_level in decompile_opt_flags:
                 if func_range is None:
                     all_results[f"decompile_error_{optimize_level}"] = "Function range is None, cannot decompile."
                     logger.error(f"Decompilation failed for {all_results['fname']} at {optimize_level}: Function range is None.")
@@ -201,7 +202,7 @@ def process_single_row(row_data):
                     except Exception as e:
                         all_results[f"strip_disassembly_error_{optimize_level}"] = str(e)
                         logger.error(f"Strip disassembly failed for {all_results['fname']}: {e}")
-            if stripped_binary_path is not None and optimize_level in DECOMPILE_STRIP_BINARY_FLAGS:
+            if stripped_binary_path is not None and optimize_level in strip_decompile_opt_flags:
                 if func_range is None:
                     all_results[f"strip_decompile_error_{optimize_level}"] = "Function range is None, cannot decompile stripped binary."
                     logger.error(f"Strip decompilation failed for {all_results['fname']} at {optimize_level}: Function range is None.")
@@ -219,31 +220,42 @@ def process_single_row(row_data):
                         all_results[f"strip_decompile_error_{optimize_level}"] = str(e)
                         logger.error(f"Strip decompilation failed for {all_results['fname']}: {e}")
         # reference outputs
-        try:
-            start_time = time.perf_counter()
-            reference_outputs = ee.get_reference_outputs(compiler_flags="-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe", check=True)
-            end_time = time.perf_counter()
-            all_results["reference_output_total_time"] = end_time - start_time
-            compilation_time = reference_outputs.get("compilation_time", 0)
-            run_time = reference_outputs.get("run_time", 0)
-            all_results["reference_output_compilation_time"] = compilation_time
-            all_results["reference_output_run_time"] = run_time
-            all_results["reference_output"] = reference_outputs
-            all_results["reference_output_success"] = True
-            logger.debug(f"Reference outputs succeeded for {all_results['fname']}")
-        except Exception as e:
-            all_results["reference_output_error"] = str(e)
-            logger.error(f"Reference outputs failed for {all_results['fname']}: {e}")
+        if get_reference_outputs:
+            try:
+                start_time = time.perf_counter()
+                reference_outputs = ee.get_reference_outputs(compiler_flags="-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe", check=True)
+                end_time = time.perf_counter()
+                all_results["reference_output_total_time"] = end_time - start_time
+                compilation_time = reference_outputs.get("compilation_time", 0)
+                run_time = reference_outputs.get("run_time", 0)
+                all_results["reference_output_compilation_time"] = compilation_time
+                all_results["reference_output_run_time"] = run_time
+                all_results["reference_output"] = reference_outputs
+                all_results["reference_output_success"] = True
+                logger.debug(f"Reference outputs succeeded for {all_results['fname']}")
+            except Exception as e:
+                all_results["reference_output_error"] = str(e)
+                logger.error(f"Reference outputs failed for {all_results['fname']}: {e}")
+        else:
+            # Explicitly record that reference outputs were skipped (optional)
+            all_results["reference_output_success"] = False
+            all_results["reference_output_error"] = "skipped (optional)"
+            all_results["reference_output_total_time"] = 0
+            all_results["reference_output_compilation_time"] = 0
+            all_results["reference_output_run_time"] = 0
+            all_results["reference_output"] = None
         # For compile_for_decompile, require all compile_for_decompile_success_{opt} for all 4 flags
         all_compile_success = all(all_results.get(f"compile_for_decompile_success_{opt}", False) for opt in ["-O0", "-O1", "-O2", "-O3"])
         normal_disassembly_success = all(all_results.get(f"disassembly_success_{opt}", False) for opt in ["-O0", "-O1", "-O2", "-O3"])
         
-        # For decompile/disassembly, require all decompile_success/disassembly_success for DECOMPILE_BINARY_FLAGS
-        normal_decompile_success = all(all_results.get(f"decompile_success_{opt}", False) for opt in DECOMPILE_BINARY_FLAGS) if DECOMPILE_BINARY_FLAGS else True
+        # For decompile/disassembly, require all decompile_success/disassembly_success for decompile_opt_flags (CLI),
+        # and do NOT penalize if lists are empty
+        normal_decompile_success = all(all_results.get(f"decompile_success_{opt}", False) for opt in decompile_opt_flags) if decompile_opt_flags else True
         # For stripped, require any strip_decompile_success_{opt} and strip_disassembly_success_{opt} for DECOMPILE_STRIP_BINARY_FLAGS
         strip_compile_success = all(all_results.get(f"strip_compile_for_decompile_success_{opt}", False) for opt in ["-O0", "-O1", "-O2", "-O3"])
         strip_disassembly_success = all(all_results.get(f"strip_disassembly_success_{opt}", False) for opt in ["-O0", "-O1", "-O2", "-O3"])
-        strip_decompile_success = all(all_results.get(f"strip_decompile_success_{opt}", False) for opt in DECOMPILE_STRIP_BINARY_FLAGS) if DECOMPILE_STRIP_BINARY_FLAGS else True
+        strip_decompile_success = all(all_results.get(f"strip_decompile_success_{opt}", False) for opt in strip_decompile_opt_flags) if strip_decompile_opt_flags else True
+        reference_output_success = all_results.get("reference_output_success", False)
         
         all_results["all_compile_for_decompile"] = all_compile_success
         all_results["all_decompile"] = normal_decompile_success
@@ -252,6 +264,14 @@ def process_single_row(row_data):
         all_results["all_strip_disassembly"] = strip_disassembly_success
         all_results["all_strip_decompile"] = strip_decompile_success
         
+        # Also record standardized *_success aggregate keys so summaries pick them up automatically
+        all_results["all_compile_for_decompile_success"] = all_compile_success
+        all_results["all_decompile_success"] = normal_decompile_success
+        all_results["all_disassembly_success"] = normal_disassembly_success
+        all_results["all_strip_compile_for_decompile_success"] = strip_compile_success
+        all_results["all_strip_disassembly_success"] = strip_disassembly_success
+        all_results["all_strip_decompile_success"] = strip_decompile_success
+
         all_results["overall_success"] = all([
             all_compile_success,
             normal_decompile_success,
@@ -272,16 +292,15 @@ def analyze_and_print_results(results):
     """Analyze results and print summary"""
     total_jobs = len(results)
     success_counts = {
-        'constructor': 0,
-        'reference_output': 0,
+        'constructor_success': 0,
+        'reference_output_success': 0,
         'all_steps': 0,  # All steps successful
-        
-        "all_compile_for_decompile": 0,
-        "all_decompile": 0,
-        "all_disassembly": 0,
-        "all_strip_compile_for_decompile": 0,
-        "all_strip_decompile": 0,
-        "all_strip_disassembly": 0,
+        "all_compile_for_decompile_success": 0,
+        "all_decompile_success": 0,
+        "all_disassembly_success": 0,
+        "all_strip_compile_for_decompile_success": 0,
+        "all_strip_decompile_success": 0,
+        "all_strip_disassembly_success": 0,
     }
     
     # keys_mapping = {
@@ -325,10 +344,15 @@ def analyze_and_print_results(results):
                 
         all_successful = all([
             result.get('constructor_success', False),
-            result.get('all_compile_for_decompile', False),
-            result.get('all_decompile', False),
-            result.get('all_disassembly', False),
-            result.get('reference_output_success', False)
+            result.get('all_compile_for_decompile_success', False),
+            result.get('all_disassembly_success', False),
+            # Include strip aggregates in overall success
+            result.get('all_strip_compile_for_decompile_success', False),
+            result.get('all_strip_disassembly_success', False),
+            # Decompilation is optional; do not penalize if not applicable
+            result.get('all_decompile_success', True),
+            result.get('all_strip_decompile_success', True),
+            # Do NOT require reference outputs for overall success
         ])
         if all_successful:
             success_counts['all_steps'] += 1
@@ -449,8 +473,34 @@ def main():
                         help='Resume processing from existing results')
     parser.add_argument('--skip', type=int, default=0,
                         help='Number of samples to skip from the beginning (default: 0)')
+    # Comma-separated inputs for simplicity
+    parser.add_argument('--decompile-opt-flags', type=str,
+                        default='',
+                        help='Comma-separated decompile optimization flags (e.g., "-O0,-O2")')
+    parser.add_argument('--strip-decompile-opt-flags', type=str,
+                        default='',
+                        help='Comma-separated strip decompile optimization flags (e.g., "-O0,-O2")')
+    # Required boolean (True/False) for reference outputs
+    def _str2bool(v: str) -> bool:
+        if isinstance(v, bool):
+            return v
+        val = v.strip().lower()
+        if val in ('true', 't', '1', 'yes', 'y'):
+            return True
+        if val in ('false', 'f', '0', 'no', 'n'):
+            return False
+        raise argparse.ArgumentTypeError('Boolean value expected (True/False)')
+
+    parser.add_argument('--get-reference-outputs', type=_str2bool, required=True, metavar='True|False',
+                        help='Whether to compute reference outputs (True/False)')
     
     args = parser.parse_args()
+
+    # Normalize comma-separated flags to lists
+    def _parse_csv_flags(s: str):
+        return [part.strip() for part in s.split(',') if part.strip()]
+    args.decompile_opt_flags = _parse_csv_flags(args.decompile_opt_flags)
+    args.strip_decompile_opt_flags = _parse_csv_flags(args.strip_decompile_opt_flags)
     
     # Setup logging based on debug flag
     log_file_path = f"{args.output_prefix}_log.txt" if args.output_prefix else None
@@ -513,9 +563,15 @@ def main():
         logger.info("All items already processed! Reading existing results...")
     else:
         logger.info(f"Processing {len(data_to_process)} items")
+        _process_single_row = functools.partial(
+            process_single_row, 
+            decompile_opt_flags=args.decompile_opt_flags, 
+            strip_decompile_opt_flags=args.strip_decompile_opt_flags, 
+            get_reference_outputs=args.get_reference_outputs
+            )
         with tqdm_joblib(tqdm(total=len(data_to_process), desc="Processing samples", file=sys.stderr)) as pbar, \
              open(jsonl_file, "a") as fout:
-            for result in Parallel(n_jobs=args.num_proc, prefer="threads", return_as="generator_unordered")(delayed(process_single_row)(row) for row in data_to_process):
+            for result in Parallel(n_jobs=args.num_proc, prefer="threads", return_as="generator_unordered")(delayed(_process_single_row)(row) for row in data_to_process):
                 if result is not None:
                     fout.write(json.dumps(result) + "\n")
                 # Extra flush for visibility
@@ -558,9 +614,9 @@ def main():
 
     # Optionally, call analyze_and_print_results for a richer summary (can be commented out)
     # Uncomment the following block to use:
-    with open(jsonl_file, "r") as fin:
-        results = [json.loads(line) for line in fin if line.strip()]
-    analyze_and_print_results(results)
+    # with open(jsonl_file, "r") as fin:
+    #     results = [json.loads(line) for line in fin if line.strip()]
+    # analyze_and_print_results(results)
 
     # # Save results to CSV if specified
     # if csv_file:
