@@ -1,14 +1,15 @@
 #!/bin/bash
 
 # Shared configuration
-PREFIX=results_asm_compile
+PREFIX=results_asm_compile_caching_strip
 DECOMPILE_OPT_FLAGS=""
 STRIP_DECOMPILE_OPT_FLAGS="-O0,-O2"
 GET_REFERENCE_OUTPUTS=False
+NUM_PROC=40
 
 # Test real
 N=-1
-NUM_PROC=40 
+# NUM_PROC=40 
 SPLIT=test_real
 EXPERIMENT_ROOT=/workspaces/decompile_search/data/exebench_mining/$SPLIT
 OUTPUT_PREFIX=$EXPERIMENT_ROOT/$PREFIX
@@ -24,7 +25,7 @@ python scripts/driver.py --split "$SPLIT" -n "$N" --num-proc "$NUM_PROC" --outpu
 
 # Valid real
 N=-1
-NUM_PROC=40 
+# NUM_PROC=40 
 SPLIT=valid_real
 EXPERIMENT_ROOT=/workspaces/decompile_search/data/exebench_mining/$SPLIT
 OUTPUT_PREFIX=$EXPERIMENT_ROOT/$PREFIX
@@ -40,7 +41,7 @@ python scripts/driver.py --split "$SPLIT" -n "$N" --num-proc "$NUM_PROC" --outpu
 
 # Train real simple IO
 N=-1
-NUM_PROC=40 
+# NUM_PROC=40 
 SPLIT=train_real_simple_io
 EXPERIMENT_ROOT=/workspaces/decompile_search/data/exebench_mining/$SPLIT
 OUTPUT_PREFIX=$EXPERIMENT_ROOT/$PREFIX
