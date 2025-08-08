@@ -2,13 +2,14 @@
 
 # Shared configuration
 PREFIX=results_asm_compile
-DECOMPILE_OPT_FLAGS="-O0,-O2"
-STRIP_DECOMPILE_OPT_FLAGS=""
-GET_REFERENCE_OUTPUTS=True
+DECOMPILE_OPT_FLAGS=""
+STRIP_DECOMPILE_OPT_FLAGS="-O0,-O2"
+GET_REFERENCE_OUTPUTS=False
+NUM_PROC=40
 
 # Test synth
 N=-1
-NUM_PROC=40 
+# NUM_PROC=40 
 SPLIT=test_synth
 EXPERIMENT_ROOT=/workspaces/decompile_search/data/exebench_mining/$SPLIT
 OUTPUT_PREFIX=$EXPERIMENT_ROOT/$PREFIX
@@ -25,7 +26,7 @@ python scripts/driver.py --split "$SPLIT" -n "$N" --num-proc "$NUM_PROC" --outpu
 
 # Valid synth
 N=-1
-NUM_PROC=40 
+# NUM_PROC=40 
 SPLIT=valid_synth
 EXPERIMENT_ROOT=/workspaces/decompile_search/data/exebench_mining/$SPLIT
 OUTPUT_PREFIX=$EXPERIMENT_ROOT/$PREFIX
@@ -42,7 +43,7 @@ python scripts/driver.py --split "$SPLIT" -n "$N" --num-proc "$NUM_PROC" --outpu
 
 # Train synth rich IO
 N=-1
-NUM_PROC=40
+# NUM_PROC=40
 SPLIT=train_synth_rich_io
 EXPERIMENT_ROOT=/workspaces/decompile_search/data/exebench_mining/$SPLIT
 OUTPUT_PREFIX=$EXPERIMENT_ROOT/$PREFIX
