@@ -18,6 +18,7 @@ RUN --mount=type=cache,target=/var/cache/apt \
     cmake \
     make \
     git \
+    git-lfs \
     curl \
     wget \
     unzip \
