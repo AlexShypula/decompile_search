@@ -58,8 +58,10 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     seaborn \
     tqdm \
     ghidrecomp \
-    editdistance
-
+    editdistance \
+    dotenv \
+    hf_xet \
+    zstandard
 
 # Set environment variables if needed
 ENV PYTHONPATH=/workspace:${PYTHONPATH}
