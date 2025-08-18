@@ -32,6 +32,7 @@ RUN --mount=type=cache,target=/var/cache/apt \
     nano \
     jq \
     libxtst6 \
+    tmux \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
