@@ -7,13 +7,14 @@ import json
 import os
 import logging
 from copy import deepcopy
-from itertools import combinations, permutations
+from itertools import permutations
 import random
 import pandas as pd
-import tqdm
+from tqdm import tqdm
 import joblib 
 import contextlib
 from joblib import Parallel, delayed
+import sys
 
 
 @contextlib.contextmanager
@@ -77,7 +78,6 @@ class Config:
     debug: bool = False
     shuffle: bool = False
     n_jobs: int = 40
-    debug: bool = False
     
     def get_input_files(self) -> List[str]:
         """Convert input_jsonl to list format"""
@@ -128,6 +128,7 @@ def extract_input_data(item: dict, input_column: str) -> str:
 
 def process_row(row: dict, config: Config) -> dict:
     """Process a single row of the input data"""
+    logger = logging.getLogger(__name__)
     decompile_output_dict = {
         "prompt_only": None, 
         "prompt_completion": None, 
@@ -140,12 +141,38 @@ def process_row(row: dict, config: Config) -> dict:
     }
     
     # calculate rewards for generations 
-    generations = row[config.generations_column]
-    results = row[config.results_column]
+    generations = row.get(config.generations_column, [])
+    if isinstance(generations, str):
+        generations = [generations]
+    if not isinstance(generations, list):
+        logger.warning(f"Row has invalid generations in column {config.generations_column}")
+        return decompile_output_dict, edit_output_dict
+    results = row.get(config.results_column, {})
     generation_rewards = []
     for i, generation in enumerate(generations):
-        result = result[str(i)]
-        reward = reward_func(result, config)
+        result_i = None
+        # handle int and str indices 
+        if isinstance(results, dict):
+            result_i = results.get(str(i))
+            if result_i is None:
+                result_i = results.get(i)
+        elif isinstance(results, list):
+            if i < len(results):
+                result_i = results[i]
+        if result_i is None:
+            raise ValueError(f"No result found for generation {i}")
+        try:
+            reward = reward_func(
+                result_i,
+                compilation_weight=config.compilation_weight,
+                io_percentage_weight=config.io_percentage_weight,
+                io_correct_weight=config.io_correct_weight,
+                asm_weight=config.asm_weight,
+                c_weight=config.c_weight,
+                logspace=config.logspace,
+            )
+        except Exception as e:
+            raise ValueError(f"Failed to compute reward for generation {i}: {e}")
         generation_rewards.append((generation, reward))
         
     # deduplicate 
@@ -160,7 +187,7 @@ def process_row(row: dict, config: Config) -> dict:
     if not input_data:
         raise ValueError(f"No input data found for row {row}")
     ## Prompt-Only 
-    decompile_output_dict["prompt_only"] = input_data
+    decompile_output_dict["prompt_only"] = {"prompt": input_data}
     ## Prompt-Completion 
     decompile_output_dict["prompt_completion"] = {
         "prompt": input_data, 
@@ -169,95 +196,93 @@ def process_row(row: dict, config: Config) -> dict:
     
     ## Preference 
     ## make all pairs 
-    
-    preference_pairs = [] 
+    decompile_preference_pairs = [] 
     for i in range(len(generation_rewards)):
         for j in range(i+1, len(generation_rewards)):
-            reward_i, generation_i = generation_rewards[i]
-            reward_j, generation_j = generation_rewards[j]
-            if reward_i != reward_j:
-                assert reward_i < reward_j # should be true by sorting 
-                # preference_pairs.append((generation_i, generation_j))
-                preference_pairs.append({
+            generation_i, reward_i = generation_rewards[i]
+            generation_j, reward_j = generation_rewards[j]
+            if reward_i != reward_j and reward_i < reward_j:
+                decompile_preference_pairs.append({
                     "prompt": input_data, 
                     "chosen": generation_j, 
                     "rejected": generation_i, 
                 })
-                
-    if len(preference_pairs) < config.preference_pairs_generations:
-        logger.debug(f"Fewer preference pairs than desired for row; {len(preference_pairs)} < {config.preference_pairs_generations}, 
-                     likely due to rewards being the same for multiple generations")
-        
-        
-    preference_pairs.shuffle()
-    preference_pairs = preference_pairs[:config.preference_pairs_generations]
+    if len(decompile_preference_pairs) < config.n_decompile_preference_pairs_generations:
+        logger.debug(
+            f"Fewer decompile preference pairs than desired; {len(decompile_preference_pairs)} < {config.n_decompile_preference_pairs_generations}"
+        )
+    random.shuffle(decompile_preference_pairs)
+    decompile_preference_pairs = decompile_preference_pairs[:config.n_decompile_preference_pairs_generations]
     
     _shuffled_generation_rewards = deepcopy(generation_rewards)
-    _shuffled_generation_rewards.shuffle()
-    
-    for i in range(config.preference_pairs_with_target):
+    random.shuffle(_shuffled_generation_rewards)
+    for i in range(min(config.n_decompile_preference_pairs_with_target, len(_shuffled_generation_rewards))):
         generation_i = _shuffled_generation_rewards[i][0]
-        preference_pairs.append({
+        decompile_preference_pairs.append({
             "prompt": input_data, 
             "chosen": target_data, 
             "rejected": generation_i, 
         })
+    decompile_output_dict["preference"] = decompile_preference_pairs
         
     # 2. Edit 
     shuffled_generation_rewards = deepcopy(generation_rewards)
-    shuffled_generation_rewards.shuffle()
+    random.shuffle(shuffled_generation_rewards)
     ## Prompt-Only 
-    edit_output_dict["prompt_only"] = [shuffled_generation_rewards[i][0] for i in range(config.n_edit_prompts)]
+    n_prompts = min(config.n_edit_prompts, len(shuffled_generation_rewards))
+    edit_output_dict["prompt_only"] = [{"prompt": shuffled_generation_rewards[i][0]} for i in range(n_prompts)]
     ## Prompt-Completion 
     edit_output_dict["prompt_completion"] = [
         {
             "prompt": shuffled_generation_rewards[i][0], 
             "completion": target_data, 
-        } for i in range(config.n_edit_prompts)
+        } for i in range(n_prompts)
     ]
     
     ## Preference 
     ## first make all permutations with 3 elements 
+    edit_preference_pairs = []
     all_permutations = list(permutations(generation_rewards, 3))
-    all_permutations.shuffle()
+    random.shuffle(all_permutations)
     
     for permutation in all_permutations:
-        reward_i, generation_i = permutation[0]
-        reward_j, generation_j = permutation[1]
-        reward_k, generation_k = permutation[2]
+        generation_i, reward_i = permutation[0]
+        generation_j, reward_j = permutation[1]
+        generation_k, reward_k = permutation[2]
         if (reward_i < reward_k and reward_j < reward_k): 
             ## Logic is that the prompt is improved from i to k 
             ## and that j is rejected vs. k 
-            preference_pairs.append({
+            edit_preference_pairs.append({
                 "prompt": generation_i, 
                 "chosen": generation_k, 
                 "rejected": generation_j, 
             })
-        if len(preference_pairs) >= config.n_edit_preference_pairs_generations:
+        if len(edit_preference_pairs) >= config.n_edit_preference_pairs_generations:
             break 
         
     all_permutations = list(permutations(generation_rewards, 2))
-    all_permutations.shuffle()
+    random.shuffle(all_permutations)
     
     for permutation in all_permutations:
-        reward_i, generation_i = permutation[0]
-        reward_j, generation_j = permutation[1]
+        generation_i, reward_i = permutation[0]
+        generation_j, reward_j = permutation[1]
         if reward_i < reward_j:
-            preference_pairs.append({
+            edit_preference_pairs.append({
                 "prompt": generation_i, 
                 "chosen": target_data, 
                 "rejected": generation_j, 
             })
-        if len(preference_pairs) >= config.n_edit_preference_pairs_with_target:
+        if len(edit_preference_pairs) >= config.n_edit_preference_pairs_with_target:
             break 
         
-    edit_output_dict["preference"] = preference_pairs
+    edit_output_dict["preference"] = edit_preference_pairs
     
     return decompile_output_dict, edit_output_dict
 
 
 def main(config: Config):
     """Main function to create training pairs"""
+    logger = setup_logging(config.debug)
     logger.info(f"Creating training pairs for {config.input_jsonl}")
     
     # create output directory 
@@ -278,18 +303,19 @@ def main(config: Config):
     edit_prompt_completion = []
     edit_preference = []
     
-    with tqdm_joblib(tqdm(total=len(input_df), desc="Processing samples", file=sys.stderr)) as pbar:
-        for decomp_result, edit_result in Parallel(n_jobs=config.n_jobs, prefer="threads", return_as="generator_unordered")(delayed(_process_single_row)(row) for row in data_to_process):
+    rows = input_df.to_dict(orient="records")
+    with tqdm_joblib(tqdm(total=len(rows), desc="Processing samples", file=sys.stderr)) as pbar:
+        results = Parallel(n_jobs=config.n_jobs, prefer="threads")(delayed(process_row)(row, config) for row in rows)
+    for decomp_result, edit_result in results:
+        # these two are dicts only 
+        decompile_prompt_only.append(decomp_result["prompt_only"])
+        decompile_prompt_completion.append(decomp_result["prompt_completion"])
         
-            # these two are dicts only 
-            decompile_prompt_only.append(decomp_result["prompt_only"])
-            decompile_prompt_completion.append(decomp_result["prompt_completion"])
-                
-            # these are all lists 
-            decompile_preference.extend(decomp_result["preference"])
-            edit_prompt_only.extend(edit_result["prompt_only"])
-            edit_prompt_completion.extend(edit_result["prompt_completion"])
-            edit_preference.extend(edit_result["preference"])
+        # these are all lists 
+        decompile_preference.extend(decomp_result["preference"] or [])
+        edit_prompt_only.extend(edit_result["prompt_only"] or [])
+        edit_prompt_completion.extend(edit_result["prompt_completion"] or [])
+        edit_preference.extend(edit_result["preference"] or [])
     
     decompile_prompt_only = pd.DataFrame(decompile_prompt_only)
     decompile_prompt_completion = pd.DataFrame(decompile_prompt_completion)
