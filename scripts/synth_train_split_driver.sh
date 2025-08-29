@@ -6,7 +6,7 @@ DECOMPILE_OPT_FLAGS="-O0,-O2"
 STRIP_DECOMPILE_OPT_FLAGS=""
 GET_REFERENCE_OUTPUTS=True
 NUM_PROC=40
-
+N=-1
 
 SPLIT=train_synth_simple_io
 EXPERIMENT_ROOT=/workspaces/decompile_search/data/exebench_mining/$SPLIT
