@@ -277,6 +277,7 @@ class StorageCache:
         shutil.copy(file_path, file_dest)
         self.cache[key] = file_dest
         self.update_cache()
+        return file_dest
         
     def get_file(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
         logger.debug(f"Getting file for {self.exebench_row_path}")
@@ -1274,122 +1275,126 @@ class ExebenchEvaluator:
         return 0;
     }}
             """
-        # Create a temporary directory for compilation
-        output_dir = tempfile.mkdtemp(prefix="decompile_")
-        temp_file_path = None  # Initialize to handle potential errors
-
-        try:
-            # Compile using standard compilation approach to handle all dependencies
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".c", delete=False
-            ) as temp_file:
-                temp_file_path = temp_file.name
-                temp_file.write(minimal_wrapper)
-
-            # Compile the file
-            exe_path = os.path.join(output_dir, "decompile_target")
-            include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
-            cmd = f"gcc {merged_flags} -fcommon {include_paths} -o {exe_path} {temp_file_path}"
-
-
+            # Create a temporary directory for compilation
+            output_dir = tempfile.mkdtemp(prefix="decompile_")
+            temp_file_path = None  # Initialize to handle potential errors
 
             try:
-                process = subprocess.run(
-                    cmd,
-                    shell=True,
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=compile_timeout,
+                # Compile using standard compilation approach to handle all dependencies
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".c", delete=False
+                ) as temp_file:
+                    temp_file_path = temp_file.name
+                    temp_file.write(minimal_wrapper)
+
+                # Compile the file
+                exe_path = os.path.join(output_dir, "decompile_target")
+                include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
+                cmd = f"gcc {merged_flags} -fcommon {include_paths} -o {exe_path} {temp_file_path}"
+
+                try:
+                    process = subprocess.run(
+                        cmd,
+                        shell=True,
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=compile_timeout,
+                    )
+                except subprocess.TimeoutExpired:
+                    raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
+                    
+                if strip:
+                    subprocess.run(f"strip {exe_path}", shell=True, check=True)
+
+
+                # Strip debug symbols but keep the primary function symbol
+                # Disabled because we don't want to strip the stub functions either...
+                #strip_cmd = f"strip --keep-symbol={self.func_name} {exe_path}"
+                #subprocess.run(strip_cmd, shell=True, check=True)
+
+                # Make the executable file readable by the user
+                os.chmod(exe_path, 0o755)
+
+                # Clean up the temporary file
+                os.remove(temp_file_path)
+
+            except subprocess.CalledProcessError as e:
+                logger.error(
+                    f"Compilation failed for decompilation target '{self.func_name}': "
+                    f"Command '{e.cmd}' returned code {e.returncode}. "
+                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                    f"(data_type={data_type}, flags={compiler_flags}, "
+                    f"optimize_level={optimize_level}, output_dir={output_dir})"
+                    f"********* minimal_wrapper *********"
+                    f"{minimal_wrapper}"
                 )
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"Compilation for decompilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
-                
-            if strip:
-                subprocess.run(f"strip {exe_path}", shell=True, check=True)
+                # Clean up directory and temporary file in case of errors
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                    except OSError:
+                        pass
+                if os.path.exists(output_dir):
+                    shutil.rmtree(output_dir)
+                raise RuntimeError(
+                    f"Compilation failed for decompilation target '{self.func_name}': "
+                    f"Command '{e.cmd}' returned code {e.returncode}. "
+                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+                    f"********* minimal_wrapper *********"
+                    f"{minimal_wrapper}"
+                ) from e
+            except (OSError, IOError) as e:
+                logger.error(
+                    f"File system error during decompilation target compilation for '{self.func_name}': {e} "
+                    f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
+                    f"output_dir={output_dir}, temp_file={temp_file_path})"
+                )
+                # Clean up directory and temporary file in case of errors
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                    except OSError:
+                        pass
+                if os.path.exists(output_dir):
+                    shutil.rmtree(output_dir)
+                raise RuntimeError(f"File system error during compilation: {e}") from e
+            except Exception as e:
+                logger.error(
+                    f"Unexpected error during decompilation target compilation for '{self.func_name}': "
+                    f"{e} ({type(e).__name__}) "
+                    f"(data_type={data_type}, flags={compiler_flags}, "
+                    f"optimize_level={optimize_level}, output_dir={output_dir})"
+                )
+                # Clean up directory and temporary file in case of errors
+                if temp_file_path and os.path.exists(temp_file_path):
+                    try:
+                        os.remove(temp_file_path)
+                    except OSError:
+                        pass
+                if os.path.exists(output_dir):
+                    shutil.rmtree(output_dir)
+                raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
 
+            # Track this directory for later cleanup
+            self._temp_dirs.append(output_dir)
+            
+            if self.storage_cache is not None:
+                new_exe_path = self.storage_cache.cache_file(
+                    file_path=exe_path,
+                    is_synthetic=False,
+                    test_case_idx=0, 
+                    flags=merged_flags,
+                    func_def=func_def,
+                    suffix = storage_suffix,
+                )
+                os.remove(exe_path)
+                # Remove output_dir if it is empty
+                if not os.listdir(output_dir):
+                    os.rmdir(output_dir)
+                exe_path = new_exe_path
 
-            # Strip debug symbols but keep the primary function symbol
-            # Disabled because we don't want to strip the stub functions either...
-            #strip_cmd = f"strip --keep-symbol={self.func_name} {exe_path}"
-            #subprocess.run(strip_cmd, shell=True, check=True)
-
-            # Make the executable file readable by the user
-            os.chmod(exe_path, 0o755)
-
-            # Clean up the temporary file
-            os.remove(temp_file_path)
-
-        except subprocess.CalledProcessError as e:
-            logger.error(
-                f"Compilation failed for decompilation target '{self.func_name}': "
-                f"Command '{e.cmd}' returned code {e.returncode}. "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
-                f"(data_type={data_type}, flags={compiler_flags}, "
-                f"optimize_level={optimize_level}, output_dir={output_dir})"
-                f"********* minimal_wrapper *********"
-                f"{minimal_wrapper}"
-            )
-            # Clean up directory and temporary file in case of errors
-            if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    pass
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(
-                f"Compilation failed for decompilation target '{self.func_name}': "
-                f"Command '{e.cmd}' returned code {e.returncode}. "
-                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
-                f"********* minimal_wrapper *********"
-                f"{minimal_wrapper}"
-            ) from e
-        except (OSError, IOError) as e:
-            logger.error(
-                f"File system error during decompilation target compilation for '{self.func_name}': {e} "
-                f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
-                f"output_dir={output_dir}, temp_file={temp_file_path})"
-            )
-            # Clean up directory and temporary file in case of errors
-            if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    pass
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(f"File system error during compilation: {e}") from e
-        except Exception as e:
-            logger.error(
-                f"Unexpected error during decompilation target compilation for '{self.func_name}': "
-                f"{e} ({type(e).__name__}) "
-                f"(data_type={data_type}, flags={compiler_flags}, "
-                f"optimize_level={optimize_level}, output_dir={output_dir})"
-            )
-            # Clean up directory and temporary file in case of errors
-            if temp_file_path and os.path.exists(temp_file_path):
-                try:
-                    os.remove(temp_file_path)
-                except OSError:
-                    pass
-            if os.path.exists(output_dir):
-                shutil.rmtree(output_dir)
-            raise RuntimeError(f"Failed to compile for decompilation: {e}") from e
-
-        # Track this directory for later cleanup
-        self._temp_dirs.append(output_dir)
-        
-        if self.storage_cache is not None:
-            self.storage_cache.cache_file(
-                file_path=exe_path,
-                is_synthetic=False,
-                test_case_idx=0, 
-                flags=merged_flags,
-                func_def=func_def,
-                suffix = storage_suffix,
-            )
-
+        assert os.path.exists(exe_path)
         return Path(exe_path)
 
     def decompile_exebench_function(self, binary_path, function_address, decompile_timeout=DEFAULT_DECOMPILE_TIMEOUT) -> Dict[str, Dict[str, Any]]:
