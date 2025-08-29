@@ -18,6 +18,7 @@ import contextlib
 import joblib
 from tqdm import tqdm
 import functools
+import copy
 
 # DECOMPILE_BINARY_FLAGS = ["-O0", "-O2"]
 # DECOMPILE_STRIP_BINARY_FLAGS = [] ## CURRENTLY NOT DECOMPILING STRIPPED BINARIES
@@ -57,7 +58,8 @@ def setup_logging(debug=False, log_file=None):
     
 def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags, get_reference_outputs=True):
     row, idx = row_data
-    all_results = {
+    all_results = copy.deepcopy(row)
+    all_results.update({
         "row_index": idx,
         "constructor_time": 0,
         "constructor_success": False,
@@ -77,7 +79,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
         "reference_output_success": False,
         "reference_output_error": None,
         "reference_output": None,
-    }
+    })
     # Prepopulate per-optimization-level fields
     for opt in ["-O0", "-O1", "-O2", "-O3"]:
         all_results[f"compile_for_decompile_time_{opt}"] = 0

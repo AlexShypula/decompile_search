@@ -58,6 +58,8 @@ class VLLMSampler:
         if max_tokens is None:
             input_len = max([self._token_len(prompt) for prompt in prompts])
             max_tokens = self.max_tokens - input_len - BUFFER_TOKENS
+            if max_tokens < 0:
+                raise ValueError(f"Max tokens is too small for the input data. the max input length is {input_len} tokens, and we had max_tokens {self.max_tokens} tokens = self.max_tokens {self.max_tokens} - input_len {input_len} - BUFFER_TOKENS {BUFFER_TOKENS}")
             
         sampling_params = SamplingParams(n=self.n, top_p=self.top_p, temperature=self.temperature, max_tokens=max_tokens)
         outputs = self.llm.generate(prompts, sampling_params)

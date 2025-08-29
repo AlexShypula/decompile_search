@@ -1,0 +1,42 @@
+# Training Pairs Configuration
+# This config supports multiple input files for creating training pairs from evaluation results
+
+# Input files - can be a single file or list of files
+input_jsonl:
+  - "eval_results_model_a.jsonl"
+  - "eval_results_model_b.jsonl"
+  - "eval_results_model_c.jsonl"
+
+# Alternative: single file format
+# input_jsonl: "eval_results.jsonl"
+
+# Output directory where all HF-formatted datasets will be written
+output_directory: "training_pairs_out"
+
+# Column names in your JSONL files
+input_column: "decompile.source"        # Column containing the input text (e.g., decompiled source)
+target_column: "func_def"               # Ground-truth target C function text
+generations_column: "generations"       # Column containing model generations
+results_column: "results"               # Column containing evaluation results
+
+# Preference pair settings
+n_decompile_preference_pairs_generations: 12    # Not counting target-vs-gen pairs
+n_decompile_preference_pairs_with_target: 4
+n_edit_prompts: 8
+n_edit_preference_pairs_generations: 16         # Total edit preference pairs without target
+n_edit_preference_pairs_with_target: 8
+
+# Reward function parameters (weights should sum to ~1.0 ideally)
+compilation_weight: 0.20
+io_percentage_weight: 0.20
+io_correct_weight: 0.20
+asm_weight: 0.20
+c_weight: 0.20
+logspace: true
+
+# Processing options
+limit: null          # Limit number of samples per file (null = no limit)
+start_from: 0        # Start processing from this index
+shuffle: false       # Shuffle input rows before processing
+debug: false         # Enable debug logging
+n_jobs: 40           # Parallel workers
