@@ -114,6 +114,18 @@ def extract_c_function(response: str, stop_sequences: List[str] = None) -> str:
     return response.strip()
 
 
+def clean_decompiled_source(decompiled_source: str) -> str:
+    """Clean decompiled source code"""
+    # Remove all comments
+    decompiled_source = re.sub(r'/\*.*?\*/', '', decompiled_source, flags=re.DOTALL)
+    decompiled_source = re.sub(r'//.*?\n', '', decompiled_source, flags=re.DOTALL)
+    # Remove all empty lines
+    decompiled_source = re.sub(r'\n\n+', '\n', decompiled_source, flags=re.DOTALL)
+    # Remove all lines that only contain whitespace
+    decompiled_source = re.sub(r'^\s*$', '', decompiled_source, flags=re.MULTILINE)
+    return decompiled_source
+
+
 def prepare_batch_inputs(
     samples: List[Dict[str, Any]], 
     input_column: str
@@ -130,10 +142,14 @@ def prepare_batch_inputs(
             input_type = None
             opt_level = "O0"  # Default optimization level
             
-            if input_column == "decompile.source":
-                if sample.get("decompile") and isinstance(sample["decompile"], dict):
-                    input_data = sample["decompile"].get("source", "")
-                    input_type = "decompiled_source"
+            # if input_column == "decompile.source":
+            if "decompile" in input_column:
+                input_type = "decompiled_source"
+                colname = input_column.split(".")[0]
+                sample_data = sample.get(colname, {})
+                if isinstance(sample_data, dict):
+                    input_data = sample_data.get("source", "")
+                    input_data = clean_decompiled_source(input_data)
             elif input_column == "disassembly":
                 input_data = sample.get("disassembly", "")
                 input_type = "disassembly"
@@ -361,12 +377,13 @@ start_from: 0
         logger.error("No valid inputs found")
         return
     
+    input_type = batch_inputs[0]["input_type"]
     # Run batch inference
     logger.info("Starting batch inference...")
     try:
         results = run_batch_inference(llm, 
                                       batch_inputs, 
-                                      input_type=cfg.input_column,
+                                      input_type=input_type,
                                       opt_level=cfg.opt_level,
                                     #   num_samples=cfg.num_samples, 
                                       stop_sequences=cfg.stop_sequences)
