@@ -24,6 +24,12 @@ import copy
 # DECOMPILE_STRIP_BINARY_FLAGS = [] ## CURRENTLY NOT DECOMPILING STRIPPED BINARIES
 
 
+def check_no_space(s: str) -> bool:
+    if s is None:
+        return False
+    return "no space" in s.lower()
+
+
 def setup_logging(debug=False, log_file=None):
     """Setup logging configuration based on debug flag"""
     level = logging.DEBUG if debug else logging.INFO
@@ -136,17 +142,17 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
                 except Exception as e:
                     all_results[f"function_range_{optimize_level}"] = None
                     all_results[f"compile_for_decompile_error_{optimize_level}"] = f"Failed to get function range: {e}"
-                    logger.error(f"Failed to get function range for {all_results['fname']} at {optimize_level}: {e}")
+                    logger.debug(f"Failed to get function range for {all_results['fname']} at {optimize_level}: {e}")
                 logger.debug(f"Compile for decompilation succeeded for {all_results['fname']}")
             except Exception as e:
                 all_results[f"compile_for_decompile_error_{optimize_level}"] = str(e)
-                logger.error(f"Compile for decompilation failed for {all_results['fname']}: {e}")
+                logger.debug(f"Compile for decompilation failed for {all_results['fname']}: {e}")
             ## Only Decompile O0 and O2
             func_range = all_results.get(f"function_range_{optimize_level}")
             if binary_path is not None and optimize_level in decompile_opt_flags:
                 if func_range is None:
                     all_results[f"decompile_error_{optimize_level}"] = "Function range is None, cannot decompile."
-                    logger.error(f"Decompilation failed for {all_results['fname']} at {optimize_level}: Function range is None.")
+                    logger.debug(f"Decompilation failed for {all_results['fname']} at {optimize_level}: Function range is None.")
                 else:
                     try:
                         start_time = time.perf_counter()
@@ -159,7 +165,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
                         logger.debug(f"Decompilation succeeded for {all_results['fname']}")
                     except Exception as e:
                         all_results[f"decompile_error_{optimize_level}"] = str(e)
-                        logger.error(f"Decompilation failed for {all_results['fname']}: {e}")
+                        logger.debug(f"Decompilation failed for {all_results['fname']}: {e}")
             ## Get Disassembly over all flags
             if binary_path is not None and func_range:
                 try:
@@ -175,7 +181,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
                     logger.debug(f"Disassembly succeeded for {all_results['fname']}")
                 except Exception as e:
                     all_results[f"disassembly_error_{optimize_level}"] = str(e)
-                    logger.error(f"Disassembly failed for {all_results['fname']}: {e}")
+                    logger.debug(f"Disassembly failed for {all_results['fname']}: {e}")
             # stripped binary
             stripped_binary_path = None
             try:
@@ -187,11 +193,11 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
                 logger.debug(f"Strip compile for decompilation succeeded for {all_results['fname']}")
             except Exception as e:
                 all_results[f"strip_compile_for_decompile_error_{optimize_level}"] = str(e)
-                logger.error(f"Strip compile for decompilation failed for {all_results['fname']}: {e}")
+                logger.debug(f"Strip compile for decompilation failed for {all_results['fname']}: {e}")
             if stripped_binary_path is not None:
                 if func_range is None:
                     all_results[f"strip_disassembly_error_{optimize_level}"] = "Function range is None, cannot disassemble stripped binary."
-                    logger.error(f"Strip disassembly failed for {all_results['fname']} at {optimize_level}: Function range is None.")
+                    logger.debug(f"Strip disassembly failed for {all_results['fname']} at {optimize_level}: Function range is None.")
                 else:
                     try:
                         start_time = time.perf_counter()
@@ -203,11 +209,11 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
                         logger.debug(f"Strip disassembly succeeded for {all_results['fname']}")
                     except Exception as e:
                         all_results[f"strip_disassembly_error_{optimize_level}"] = str(e)
-                        logger.error(f"Strip disassembly failed for {all_results['fname']}: {e}")
+                        logger.debug(f"Strip disassembly failed for {all_results['fname']}: {e}")
             if stripped_binary_path is not None and optimize_level in strip_decompile_opt_flags:
                 if func_range is None:
                     all_results[f"strip_decompile_error_{optimize_level}"] = "Function range is None, cannot decompile stripped binary."
-                    logger.error(f"Strip decompilation failed for {all_results['fname']} at {optimize_level}: Function range is None.")
+                    logger.debug(f"Strip decompilation failed for {all_results['fname']} at {optimize_level}: Function range is None.")
                 else:
                     try:
                         start_time = time.perf_counter()
@@ -220,7 +226,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
                         logger.debug(f"Strip decompilation succeeded for {all_results['fname']}")
                     except Exception as e:
                         all_results[f"strip_decompile_error_{optimize_level}"] = str(e)
-                        logger.error(f"Strip decompilation failed for {all_results['fname']}: {e}")
+                        logger.debug(f"Strip decompilation failed for {all_results['fname']}: {e}")
         # reference outputs
         if get_reference_outputs:
             try:
@@ -237,7 +243,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
                 logger.debug(f"Reference outputs succeeded for {all_results['fname']}")
             except Exception as e:
                 all_results["reference_output_error"] = str(e)
-                logger.error(f"Reference outputs failed for {all_results['fname']}: {e}")
+                logger.debug(f"Reference outputs failed for {all_results['fname']}: {e}")
         else:
             # Explicitly record that reference outputs were skipped (optional)
             all_results["reference_output_success"] = False
@@ -288,6 +294,12 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
         logger.error(f"Traceback: {traceback.format_exc()}")
         all_results["fatal_error"] = str(e)
         return all_results
+    finally:
+        if ee is not None:
+            try: 
+                ee.clear_cache()
+            except Exception as e:
+                logger.error(f"Failed to clear cache for {all_results['fname']}: {e}")
 
 
 def analyze_and_print_results(results):
@@ -525,6 +537,23 @@ def main():
     
     # Load dataset
     dataset = load_dataset("jordiae/exebench", split=split, trust_remote_code=True)
+    
+    ### Temporary fix because of no space error while processing train_synth_rich_io
+    if split == "train_synth_rich_io":
+        orig_results = pd.read_json("/workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/results_asm_compile_caching_no_strip.jsonl", lines=True)
+        df_no_space = orig_results[orig_results["reference_output_error"].apply(check_no_space)]
+        paths_no_space = set(df_no_space["path"])
+        logging.info(f"Number of samples with no space: {len(paths_no_space)}")
+        orig_len = len(dataset)
+        dataset = dataset.filter(lambda x: x["path"] in paths_no_space)
+        # assert len(dataset) == len(orig_len)
+        dataset_paths = set(dataset["path"])
+        assert all(path in dataset_paths for path in paths_no_space)
+        logger.info(f"Filtered out {orig_len - len(dataset)} samples from {orig_len} samples")
+        logging.info(f"Left with {len(dataset)} samples")
+        del orig_results
+        del df_no_space
+        del paths_no_space
     
     # Shuffle the dataset if requested
     seed = 42
