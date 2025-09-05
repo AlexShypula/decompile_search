@@ -18,6 +18,7 @@ RUN --mount=type=cache,target=/var/cache/apt \
     cmake \
     make \
     git \
+    git-lfs \
     curl \
     wget \
     unzip \
@@ -31,6 +32,7 @@ RUN --mount=type=cache,target=/var/cache/apt \
     nano \
     jq \
     libxtst6 \
+    tmux \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -58,8 +60,10 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     seaborn \
     tqdm \
     ghidrecomp \
-    editdistance
-
+    editdistance \
+    dotenv \
+    hf_xet \
+    zstandard
 
 # Set environment variables if needed
 ENV PYTHONPATH=/workspace:${PYTHONPATH}
