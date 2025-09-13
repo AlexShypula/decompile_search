@@ -20,7 +20,6 @@ import resource
 import dotenv 
 import shlex
 import shutil
-import fcntl  # Unix/Linux OS-level file locking
 from joblib import Parallel, delayed
 
 dotenv.load_dotenv("/workspaces/decompile_search/.dotenv")
@@ -46,37 +45,6 @@ DEFAULT_CACHE_ROOT = "/workspaces/decompile_search/data/exebench_cache/"
 # Configure logger
 logger = logging.getLogger(__name__)
 
-@contextmanager
-def file_lock(file_path, mode='r', timeout=30, retry_delay=0.1):
-    """Context manager for file locking with timeout and retry logic"""
-    max_retries = int(timeout / retry_delay)
-    
-    for attempt in range(max_retries):
-        try:
-            with open(file_path, mode) as f:
-                try:
-                    # Try to acquire exclusive lock
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    yield f
-                    return
-                except (OSError, IOError) as e:
-                    if attempt == max_retries - 1:
-                        logger.error(f"Failed to acquire lock on {file_path} after {timeout}s: {e}")
-                        raise
-                    time.sleep(retry_delay)
-                finally:
-                    try:
-                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                    except:
-                        pass
-        except FileNotFoundError:
-            if 'w' in mode or 'a' in mode:
-                # Create file if it doesn't exist and we're writing
-                os.makedirs(os.path.dirname(file_path), exist_ok=True)
-                continue
-            elif attempt == max_retries - 1:
-                raise
-            time.sleep(retry_delay)
 
 ## if we're to link the decompiled function with the wrapper, we need to remove the static from the function definitions
 ## as static prevents the function from being linked with the wrapper
@@ -175,6 +143,35 @@ def avoid_builtin_conflicts_content(content):
     
     return modified_content
 
+def extract_compilation_error(error_message):
+    """
+    Extract just the stderr part from a compilation error message.
+    
+    Args:
+        error_message (str): The full error message that may contain "stderr: " followed by the actual error
+        
+    Returns:
+        str: Just the stderr content, or the full message if "stderr: " not found
+    """
+    if not error_message:
+        return error_message
+    
+    try:
+        # Use regex to find "stderr: " and extract everything after it until we hit the next section
+        # Look for "stderr: " followed by the error content, stopping at patterns like "******* "
+        match = re.search(r'stderr:\s*(.*?)(?=\s*\*{7}|\s*\([^)]*\)\s*$|$)', error_message, re.DOTALL)
+        
+        if match:
+            stderr_content = match.group(1).strip()
+            return stderr_content
+        else:
+            # If no "stderr: " pattern found, return the original message
+            return error_message
+            
+    except Exception:
+        # If regex fails for any reason, return the original message
+        return error_message
+
 
 
 class GenericCache:
@@ -248,12 +245,12 @@ class BinaryCache(GenericCache):
 
     def set(self, is_synthetic, flags, value, func_def=None, deps=None, dummy_func=None):
         self._set_value(True, is_synthetic, flags, idx=None, value=value, func_def=func_def, deps=deps, dummy_func=dummy_func)
-        
-        
+                
         
 class StorageCache: 
-    """Updated storage-based cache for binary files.
+    """Simplified storage-based cache for binary files.
     
+    File existence IS the cache - no JSON metadata needed.
     Especially useful for storing object files for the harness + compiled reference executables. 
     
     """
@@ -265,134 +262,31 @@ class StorageCache:
             os.makedirs(self.cache_root)
         self.exebench_row_path = exebench_row_path
         self.cache_dir = self.make_dir()
-        self.cache_file_path = os.path.join(self.cache_dir, "cache.json")
-        self.cache = self._load_cache_safe()
                 
     def __len__(self): 
-        return len(self.cache)
+        """Return number of cached files by scanning directory"""
+        return len(self._scan_cache_files())
     
-    def _load_cache_safe(self):
-        """Safely load cache with file locking and corruption handling"""
-        if not os.path.exists(self.cache_file_path):
-            logger.debug(f"No cache.json found in {self.cache_dir}, creating new cache")
-            return {}
-        
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                logger.debug(f"Loading cache from {self.cache_dir} (attempt {attempt + 1})")
-                with file_lock(self.cache_file_path, 'r', timeout=10) as f:
-                    return json.load(f)
-            except json.JSONDecodeError as e:
-                logger.warning(f"Cache file corrupted (attempt {attempt + 1}): {e}")
-                if attempt == max_retries - 1:
-                    logger.warning(f"Cache file {self.cache_file_path} is corrupted, attempting repair")
-                    # Try to repair the cache from existing files
-                    repaired_cache = self._repair_cache_from_files()
-                    if repaired_cache:
-                        logger.info(f"Successfully repaired cache with {len(repaired_cache)} entries")
-                        return repaired_cache
-                    else:
-                        logger.error(f"Cache repair failed, starting fresh")
-                        # Backup corrupted file
-                        backup_path = f"{self.cache_file_path}.corrupted.{int(time.time())}"
-                        try:
-                            shutil.copy(self.cache_file_path, backup_path)
-                            logger.info(f"Corrupted cache backed up to {backup_path}")
-                        except:
-                            pass
-                        return {}
-                time.sleep(0.5)  # Wait before retry
-            except Exception as e:
-                logger.warning(f"Failed to load cache from {self.cache_dir}: {e}")
-                if attempt == max_retries - 1:
-                    return {}
-                time.sleep(0.5)
-    
-    def _repair_cache_from_files(self):
-        """Repair cache by reconstructing it from existing files in cache directory"""
+    def _scan_cache_files(self):
+        """Scan cache directory and return dict of cached files"""
+        cache = {}
         try:
-            logger.info(f"Attempting to repair cache from files in {self.cache_dir}")
-            repaired_cache = {}
-            
-            # List all files in cache directory (excluding cache.json and temp files)
-            cache_files = []
+            if not os.path.exists(self.cache_dir):
+                return cache
+                
             for filename in os.listdir(self.cache_dir):
                 filepath = os.path.join(self.cache_dir, filename)
                 if (os.path.isfile(filepath) and 
-                    filename != "cache.json" and 
-                    not filename.startswith("cache.json.tmp") and
-                    not filename.startswith("cache.json.corrupted")):
-                    cache_files.append(filename)
-            
-            logger.debug(f"Found {len(cache_files)} cached files to reconstruct")
-            
-            # Reconstruct cache entries
-            for filename in cache_files:
-                # The key is the filename, the value is the full path
-                key = filename
-                value = os.path.join(self.cache_dir, filename)
-                
-                # Verify the file actually exists and is readable
-                if os.path.exists(value) and os.path.isfile(value):
-                    repaired_cache[key] = value
-                    logger.debug(f"Repaired cache entry: {key} -> {value}")
-            
-            logger.debug(f"Repaired cache with {len(repaired_cache)} entries")
-            
-            # Save the repaired cache
-            if repaired_cache:
-                temp_cache = self.cache
-                self.cache = repaired_cache
-                try:
-                    self._save_cache()
-                    logger.debug("Repaired cache saved successfully")
-                    return repaired_cache
-                except Exception as e:
-                    logger.warning(f"Failed to save repaired cache: {e}")
-                    self.cache = temp_cache  # Restore original
-                    return None
-            else:
-                logger.warning("No valid cache entries found during repair")
-                return {}
-                
-        except Exception as e:
-            logger.warning(f"Cache repair failed: {e}")
-            return None
-                
-    def _save_cache(self): 
-        """Safely save cache with atomic writes and file locking"""
-        logger.debug(f"Saving cache to {self.cache_dir}")
-        
-        # Use atomic write: write to temp file, then move to final location
-        temp_file = f"{self.cache_file_path}.tmp.{os.getpid()}.{int(time.time())}"
-        
-        try:
-            # Write to temporary file first
-            with open(temp_file, 'w') as f:
-                json.dump(self.cache, f, indent=2)
-                
-            if not os.path.exists(os.path.dirname(self.cache_file_path)):
-                logger.warning(f"Needed to make cache directory for {self.exebench_row_path} although it should have been created already")
-                os.makedirs(os.path.dirname(self.cache_file_path))
-            
-            # Atomically move temp file to final location
-            # This ensures the cache.json is never in a partial state
-            os.rename(temp_file, self.cache_file_path)
-            logger.debug(f"Cache saved successfully to {self.cache_file_path}")
+                    not filename.startswith('.') and  # Skip hidden files
+                    not filename.endswith('.tmp')):   # Skip temp files
+                    cache[filename] = filepath
+                    
+            logger.debug(f"Found {len(cache)} cached files in {self.cache_dir}")
+            return cache
             
         except Exception as e:
-            logger.error(f"Failed to save cache: {e}")
-            # Clean up temp file if it exists
-            try:
-                if os.path.exists(temp_file):
-                    os.remove(temp_file)
-            except:
-                pass
-            raise
-            
-    def update_cache(self): 
-        self._save_cache()
+            logger.error(f"Failed to scan cache directory {self.cache_dir}: {e}")
+            return {}
         
     def make_dir(self): 
         logger.debug(f"Making cache directory for {self.exebench_row_path}")
@@ -421,98 +315,24 @@ class StorageCache:
         key = self._make_key(is_synthetic, test_case_idx, flags, func_def, suffix)
         file_dest = os.path.join(self.cache_dir, key)
         shutil.copy(file_path, file_dest)
-        self.cache[key] = file_dest
-        self.update_cache()
-        return file_dest
+
+#         self.cache[key] = file_dest
+#         self.update_cache()
+#         return file_dest
+
+        logger.debug(f"Cached file to {file_dest}")
         
     def get_file(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
         logger.debug(f"Getting file for {self.exebench_row_path}")
         key = self._make_key(is_synthetic, test_case_idx, flags, func_def, suffix)
-        file_path = self.cache.get(key)
-        if file_path:
-            logger.debug(f"Found file {file_path} for {self.exebench_row_path}")
+        file_path = os.path.join(self.cache_dir, key)
+        
+        if os.path.exists(file_path) and os.path.isfile(file_path):
+            logger.debug(f"Found cached file {file_path} for {self.exebench_row_path}")
             return file_path
         else: 
-            logger.debug(f"No file found for {self.exebench_row_path}")
+            logger.debug(f"No cached file found for {self.exebench_row_path}")
             return None
-        
-# cleaner StorageCache that doesn't use a json file       
-# class StorageCacheSimple:
-#     """Simplified storage cache - no JSON metadata, file existence IS the cache"""
-
-#     def __init__(self, cache_root, exebench_row_path): 
-#         self.cache_root = cache_root
-#         if not os.path.exists(self.cache_root):
-#             logger.warning(f"Cache root {self.cache_root} does not exist, creating it")
-#             os.makedirs(self.cache_root)
-#         self.exebench_row_path = exebench_row_path
-#         self.cache_dir = self.make_dir()
-
-#     def __len__(self): 
-#         """Return number of cached files by scanning directory"""
-#         return len(self._scan_cache_files())
-    
-#     def _scan_cache_files(self):
-#         """Scan cache directory and return dict of cached files"""
-#         cache = {}
-#         try:
-#             if not os.path.exists(self.cache_dir):
-#                 return cache
-                
-#             for filename in os.listdir(self.cache_dir):
-#                 filepath = os.path.join(self.cache_dir, filename)
-#                 if (os.path.isfile(filepath) and 
-#                     not filename.startswith('.') and  # Skip hidden files
-#                     not filename.endswith('.tmp')):   # Skip temp files
-#                     cache[filename] = filepath
-                    
-#             logger.debug(f"Found {len(cache)} cached files in {self.cache_dir}")
-#             return cache
-            
-#         except Exception as e:
-#             logger.error(f"Failed to scan cache directory {self.cache_dir}: {e}")
-#             return {}
-
-#     def make_dir(self): 
-#         logger.debug(f"Making cache directory for {self.exebench_row_path}")
-#         split_path = self.exebench_row_path.split("/")
-#         first_two_dirs = "/".join(split_path[:2]) if len(split_path) > 2 else split_path[0]
-#         remainder = "/".join(split_path[2:]).replace("/", "__")
-#         row_dir = os.path.join(self.cache_root, first_two_dirs, remainder)
-#         if not os.path.exists(row_dir):
-#             logger.debug(f"Making cache directory for {self.exebench_row_path}")
-#             os.makedirs(row_dir)
-#         return row_dir
-        
-#     def _make_key(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
-#         key = f"synth={is_synthetic}_test_case_idx={test_case_idx}"
-#         if flags:
-#             flags = flags.split(" ")
-#             flags = "__".join(flags)
-#             key += f"_{flags}"
-#         if func_def:
-#             key += f"_{hash(func_def)}"
-#         key += suffix
-#         return key
-    
-#     def cache_file(self, file_path, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
-#         logger.debug(f"Caching file {file_path} for {self.exebench_row_path}")
-#         key = self._make_key(is_synthetic, test_case_idx, flags, func_def, suffix)
-#         file_dest = os.path.join(self.cache_dir, key)
-#         shutil.copy(file_path, file_dest)
-#         logger.debug(f"Cached file to {file_dest}")
-        
-#     def get_file(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
-#         logger.debug(f"Getting file for {self.exebench_row_path}")
-#         key = self._make_key(is_synthetic, test_case_idx, flags, func_def, suffix)
-#         file_path = os.path.join(self.cache_dir, key)
-        
-#         if os.path.exists(file_path) and os.path.isfile(file_path):
-#             logger.debug(f"Found cached file {file_path} for {self.exebench_row_path}")
-#             return file_path
-#         else: 
-#             logger.debug(f"No cached file found for {self.exebench_row_path}")
-#             return None    
     
 
 class CompileAndLinkAssembler:
@@ -2502,7 +2322,7 @@ class ExebenchEvaluator:
         })
         
         
-    def _evaluate(self, decompiled_func, decompiled_func_asm, reference_func, reference_func_asm, reference_output, decompiled_output, data_type="both", subset_keys=None):
+    def _evaluate(self, decompiled_func, decompiled_func_asm, reference_func, reference_func_asm, reference_output, decompiled_output, data_type="both", subset_keys=None, skip_execution=False):
         """Evaluate decompiled function against reference implementation.
         
         Args:
@@ -2513,8 +2333,10 @@ class ExebenchEvaluator:
             subset_keys: Optional list of keys to compare
         
         """
-        
-        io_correct, io_percentage, io_comparison_data = self.compare_outputs(reference_output, decompiled_output, data_type, subset_keys)
+        if skip_execution:
+            io_correct = io_percentage = io_comparison_data = None
+        else:
+            io_correct, io_percentage, io_comparison_data = self.compare_outputs(reference_output, decompiled_output, data_type, subset_keys)
         c_dist = calculate_normalized_edit_distance_c(decompiled_func, reference_func)
         asm_dist = calculate_normalized_edit_distance_asm(decompiled_func_asm, reference_func_asm)
         
@@ -2537,7 +2359,9 @@ class ExebenchEvaluator:
             # "decompiled_output": decompiled_output,
         }
         
-    def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, optimize_level="-O0", compiler_flags="", data_type="both", subset_keys=None, max_workers=None, verbose=0):
+    def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, 
+                 optimize_level="-O0", compiler_flags="", data_type="both", subset_keys=None, 
+                 max_workers=None, verbose=0, skip_execution=False):
         """Evaluate decompiled function against reference implementation.
         
         Args:
@@ -2553,7 +2377,10 @@ class ExebenchEvaluator:
         """
         
         if reference_output is None:
-            reference_output = self.get_reference_outputs(data_type=data_type, max_workers=max_workers, verbose=verbose)
+            if skip_execution:
+                reference_output = None
+            else:
+                reference_output = self.get_reference_outputs(data_type=data_type, max_workers=max_workers, verbose=verbose)
         if reference_asm is None: 
             reference_asm = self.get_disassembly(data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}")
         
@@ -2563,7 +2390,7 @@ class ExebenchEvaluator:
         else:
             decompiled_asm = ""
         
-        return self._evaluate(decompiled_func, decompiled_asm, self.func_def, reference_asm, reference_output, decompiled_output, data_type, subset_keys)
+        return self._evaluate(decompiled_func, decompiled_asm, self.func_def, reference_asm, reference_output, decompiled_output, data_type, subset_keys, skip_execution)
     
     
 
