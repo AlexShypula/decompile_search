@@ -25,6 +25,9 @@ RUN --mount=type=cache,target=/var/cache/apt \
     pkg-config \
     software-properties-common \
     python3 \
+    libncurses5-dev \
+    libncursesw5-dev \
+    libreadline-dev \
     python3-pip \
     python3-dev \
     clang-format \
