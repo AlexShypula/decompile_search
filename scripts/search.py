@@ -34,8 +34,8 @@ class SearchConfig:
     
     edit_model_path: str # path to the edit model to use
     
-    decompilation_input_column: str # should be "decompile-O*.source" but later perhaps we can allow raw disassembly 
-    ghidra_input_column: str # should be "decompile-O*.source"
+    decompilation_input_column: str # should be "decompile_-O*.source" but later perhaps we can allow raw disassembly 
+    ghidra_input_column: str # should be "decompile_-O*.source"
     edit_input_column: str # should be "generations"
     reference_asm_column: str # should be "disassembly_-O*"
     data_type: str # real / synthetic
@@ -50,7 +50,7 @@ class SearchConfig:
     results_column_name: Optional[str] = None # This is required if decompile is False      
     decompile_model_name: Optional[str] = None # This is required if decompile is True
     
-    opt_level: str = "O0"
+    opt_level: str = "-O0"
     compiler_flags: str = "-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
     
     # Search parameters
