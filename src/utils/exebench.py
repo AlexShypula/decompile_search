@@ -21,8 +21,7 @@ import dotenv
 import shlex
 import shutil
 import fcntl  # Unix/Linux OS-level file locking
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import threading
+from joblib import Parallel, delayed
 
 dotenv.load_dotenv("/workspaces/decompile_search/.dotenv")
 
@@ -810,8 +809,6 @@ class ExebenchEvaluator:
             self.storage_cache = None
         self.storage_cache_hits = 0
         
-        # Thread lock for cache operations
-        self._cache_lock = threading.Lock()
         
     def reset_cache_hits(self):
         self.exe_cache_hits = 0
@@ -1933,9 +1930,57 @@ class ExebenchEvaluator:
                 "runtime_errors": None,
             }
             return (dt, idx, error_data)
-
+        
+        
     def _get_outputs(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0
+    ) -> Dict[str, List[Any]]:
+        """Get outputs for test cases with optional parallel execution.
+
+        Args:
+            is_reference: Whether this is a reference compilation
+            data_type: 'synthetic', 'real', or 'both'
+            test_case_idx: Index, list of indices, or None (for all) of test cases to run
+            func_def: Function definition (None for reference, required for decompiled)
+            compiler_flags: Optional compiler flags
+            compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
+            run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
+            check: if True, raise an error if the compilation or execution fails
+            max_workers: Maximum number of parallel threads (None for sequential, -1 for all cores)
+            verbose: Verbosity level for joblib (0=silent, 1=progress bar, 2=detailed)
+
+        Returns:
+            Dictionary mapping data type to list of outputs
+        """
+        if max_workers is None or max_workers == 1:
+            # Use sequential implementation
+            return self._get_outputs_sequential(
+                is_reference=is_reference,
+                data_type=data_type,
+                test_case_idx=test_case_idx,
+                func_def=func_def,
+                compiler_flags=compiler_flags,
+                compile_timeout=compile_timeout,
+                run_timeout=run_timeout,
+                check=check
+            )
+        else:
+            # Use parallel implementation
+            return self._get_outputs_parallel(
+                is_reference=is_reference,
+                data_type=data_type,
+                test_case_idx=test_case_idx,
+                func_def=func_def,
+                compiler_flags=compiler_flags,
+                compile_timeout=compile_timeout,
+                run_timeout=run_timeout,
+                check=check,
+                max_workers=max_workers,
+                verbose=verbose
+            )
+
+    def _get_outputs_sequential(
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False
     ) -> Dict[str, List[Any]]:
         """Get outputs for test cases.
 
@@ -1947,8 +1992,104 @@ class ExebenchEvaluator:
             compiler_flags: Optional compiler flags
             compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
             run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
+
+        Returns:
+            Dictionary mapping data type to list of outputs
+        """
+        results = {
+            "compilation_time": 0,
+            "run_time": 0,
+            "compilation_failed": False,
+            "run_failed": False,
+            "total_test_cases": 0,
+            "total_exe_cache_hits": 0,
+            "total_storage_cache_hits": 0,
+            "pct_exe_cache_hits": 0,
+            "pct_storage_cache_hits": 0,
+            "compilation_errors": None,
+            "runtime_errors": None,
+        }
+
+        # Determine which test cases to run for each data type
+        data_types = [data_type] if data_type != "both" else ["synthetic", "real"]
+
+        for dt in data_types:
+            if dt not in self.get_available_data_types():
+                continue
+
+            # Determine test case indices
+            if test_case_idx is None:
+                # Run all test cases
+                data_dict = self.synthetic if dt == "synthetic" else self.real
+                indices = range(len(data_dict["io_pairs"]["input"]))
+            elif isinstance(test_case_idx, (list, tuple)):
+                # Run specific test cases
+                indices = test_case_idx
+            else:
+                # Run a single test case
+                indices = [test_case_idx]
+
+            # Run each test case
+            dt_results = {}
+            for idx in indices:
+                output_data = self._compile_and_run_single_test_case(
+                    is_reference=is_reference,
+                    data_type=[dt],
+                    test_case_idx=idx,
+                    func_def=func_def,
+                    compiler_flags=compiler_flags,
+                    compile_timeout=compile_timeout,
+                    run_timeout=run_timeout,
+                    check=check,
+                )
+                output = output_data["results"]
+                compilation_time = output_data["compilation_time"]
+                run_time = output_data["run_time"]
+                compilation_failed = output_data["compilation_failed"]
+                run_failed = output_data["run_failed"]
+                
+                results["compilation_time"] += compilation_time
+                results["run_time"] += run_time
+                ## if any of the test cases failed, set the overall compilation and run failed to True
+                results["compilation_failed"] = results["compilation_failed"] or compilation_failed
+                results["run_failed"] = results["run_failed"] or run_failed
+                results["compilation_errors"] = results["compilation_errors"] or output_data["compilation_errors"]
+                results["runtime_errors"] = results["runtime_errors"] or output_data["runtime_errors"]
+                if dt in output:
+                    dt_results[str(idx)] = output[dt]            
+                    
+            results["total_test_cases"] += len(indices)
+            results["total_exe_cache_hits"] += self.exe_cache_hits
+            results["total_storage_cache_hits"] += self.storage_cache_hits
+                    
+            self.reset_cache_hits()
+
+            if dt_results != {}:
+                results[dt] = dt_results
+                
+        results["pct_exe_cache_hits"] = results["total_exe_cache_hits"] / results["total_test_cases"] * 100.0
+        results["pct_storage_cache_hits"] = results["total_storage_cache_hits"] / results["total_test_cases"] * 100.0
+
+
+        return results
+
+
+    def _get_outputs_parallel(
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0
+    ) -> Dict[str, List[Any]]:
+        """Get outputs for test cases using parallel execution.
+
+        Args:
+            is_reference: Whether this is a reference compilation
+            data_type: 'synthetic', 'real', or 'both'
+            test_case_idx: Index, list of indices, or None (for all) of test cases to run
+            func_def: Function definition (None for reference, required for decompiled)
+            compiler_flags: Optional compiler flags
+            compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
+            run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
             check: if True, raise an error if the compilation or execution fails
-            max_workers: Maximum number of parallel threads (None for sequential execution)
+            max_workers: Maximum number of parallel threads (None for sequential, -1 for all cores)
+            verbose: Verbosity level for joblib (0=silent, 1=progress bar, 2=detailed)
 
         Returns:
             Dictionary mapping data type to list of outputs
@@ -1996,39 +2137,20 @@ class ExebenchEvaluator:
                 
             results["total_test_cases"] += len(indices)
 
-        # Execute tasks in parallel or sequentially
+        # Execute tasks using joblib
         if max_workers is None or max_workers == 1 or len(tasks) == 1:
             # Sequential execution
-            task_results = []
-            for task_args in tasks:
-                task_results.append(self._run_single_test_case_worker(task_args))
+            task_results = [self._run_single_test_case_worker(task_args) for task_args in tasks]
         else:
-            # Parallel execution using ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                # Submit all tasks
-                future_to_args = {executor.submit(self._run_single_test_case_worker, task_args): task_args 
-                                for task_args in tasks}
-                
-                task_results = []
-                for future in as_completed(future_to_args):
-                    try:
-                        result = future.result()
-                        task_results.append(result)
-                    except Exception as e:
-                        # Handle any unexpected exceptions from the worker
-                        task_args = future_to_args[future]
-                        dt = task_args[1]
-                        idx = task_args[2]
-                        error_data = {
-                            "results": {dt: f"future_error:\n{traceback.format_exc()}"},
-                            "compilation_time": 0,
-                            "run_time": 0,
-                            "compilation_failed": True,
-                            "run_failed": False,
-                            "compilation_errors": f"future_error:\n{traceback.format_exc()}",
-                            "runtime_errors": None,
-                        }
-                        task_results.append((dt, idx, error_data))
+            # Parallel execution using joblib
+            task_results = Parallel(
+                n_jobs=max_workers,
+                backend='threading',
+                verbose=verbose
+            )(
+                delayed(self._run_single_test_case_worker)(task_args) 
+                for task_args in tasks
+            )
 
         # Aggregate results from all tasks
         dt_results_dict = {}
@@ -2042,14 +2164,13 @@ class ExebenchEvaluator:
             compilation_failed = output_data["compilation_failed"]
             run_failed = output_data["run_failed"]
             
-            # Thread-safe aggregation of timing and error data
-            with self._cache_lock:
-                results["compilation_time"] += compilation_time
-                results["run_time"] += run_time
-                results["compilation_failed"] = results["compilation_failed"] or compilation_failed
-                results["run_failed"] = results["run_failed"] or run_failed
-                results["compilation_errors"] = results["compilation_errors"] or output_data["compilation_errors"]
-                results["runtime_errors"] = results["runtime_errors"] or output_data["runtime_errors"]
+            # Aggregate timing and error data (sequential after all threads complete)
+            results["compilation_time"] += compilation_time
+            results["run_time"] += run_time
+            results["compilation_failed"] = results["compilation_failed"] or compilation_failed
+            results["run_failed"] = results["run_failed"] or run_failed
+            results["compilation_errors"] = results["compilation_errors"] or output_data["compilation_errors"]
+            results["runtime_errors"] = results["runtime_errors"] or output_data["runtime_errors"]
                 
             if dt in output:
                 dt_results_dict[dt][str(idx)] = output[dt]
@@ -2071,7 +2192,7 @@ class ExebenchEvaluator:
         return results
 
     def get_reference_outputs(
-        self, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None
+        self, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0
     ) -> Dict[str, Any]:
         """Get outputs from reference implementation.
 
@@ -2082,7 +2203,8 @@ class ExebenchEvaluator:
             compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
             run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
             check: if True, raise an error if the compilation or execution fails
-            max_workers: Maximum number of parallel threads (None for sequential execution)
+            max_workers: Maximum number of parallel threads (None for sequential, -1 for all cores)
+            verbose: Verbosity level for joblib (0=silent, 1=progress bar, 2=detailed)
 
         Returns:
             Dictionary mapping data type to outputs
@@ -2096,10 +2218,11 @@ class ExebenchEvaluator:
             run_timeout=run_timeout,
             check=check,
             max_workers=max_workers,
+            verbose=verbose,
         )
 
     def get_decompiled_outputs(
-        self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None
+        self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0
     ) -> Dict[str, Any]:
         """Get outputs from decompiled implementation.
 
@@ -2111,7 +2234,8 @@ class ExebenchEvaluator:
             compile_timeout: Timeout for compilation (default: DEFAULT_COMPILE_TIMEOUT)
             run_timeout: Timeout for test execution (default: DEFAULT_RUN_TIMEOUT)
             check: if True, raise an error if the compilation or execution fails
-            max_workers: Maximum number of parallel threads (None for sequential execution)
+            max_workers: Maximum number of parallel threads (None for sequential, -1 for all cores)
+            verbose: Verbosity level for joblib (0=silent, 1=progress bar, 2=detailed)
 
         Returns:
             Dictionary mapping data type to outputs
@@ -2126,6 +2250,7 @@ class ExebenchEvaluator:
             run_timeout=run_timeout,
             check=check,
             max_workers=max_workers,
+            verbose=verbose,
         )
 
     def _run_test_case(self, executable, test_case, run_timeout=DEFAULT_RUN_TIMEOUT) -> Any:
@@ -2397,7 +2522,7 @@ class ExebenchEvaluator:
             # "decompiled_output": decompiled_output,
         }
         
-    def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, optimize_level="-O0", compiler_flags="", data_type="both", subset_keys=None, max_workers=None):
+    def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, optimize_level="-O0", compiler_flags="", data_type="both", subset_keys=None, max_workers=None, verbose=0):
         """Evaluate decompiled function against reference implementation.
         
         Args:
@@ -2408,15 +2533,16 @@ class ExebenchEvaluator:
             compiler_flags: Additional compiler flags
             data_type: 'synthetic', 'real', or 'both'
             subset_keys: Optional list of keys to compare
-            max_workers: Maximum number of parallel threads (None for sequential execution)
+            max_workers: Maximum number of parallel threads (None for sequential, -1 for all cores)
+            verbose: Verbosity level for joblib (0=silent, 1=progress bar, 2=detailed)
         """
         
         if reference_output is None:
-            reference_output = self.get_reference_outputs(data_type=data_type, max_workers=max_workers)
+            reference_output = self.get_reference_outputs(data_type=data_type, max_workers=max_workers, verbose=verbose)
         if reference_asm is None: 
             reference_asm = self.get_disassembly(data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}")
         
-        decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}", max_workers=max_workers)
+        decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}", max_workers=max_workers, verbose=verbose)
         if not decompiled_output["compilation_failed"]:
             decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
         else:
