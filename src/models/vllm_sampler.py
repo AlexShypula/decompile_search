@@ -1,9 +1,43 @@
-from src.utils.prompt import decomp_create_prompt
 from vllm import LLM, SamplingParams
-from typing import List, Callable
+from typing import List, Optional, Dict, Any
 from transformers import AutoTokenizer
+import gc
+import torch
+import torch.distributed
+import traceback
+import time
+import requests
+import signal
+import os
+import sys
+from openai import OpenAI
+import threading
+import atexit
+import random
+import string
+import subprocess
+from dataclasses import dataclass
 
 BUFFER_TOKENS = 32
+
+@dataclass
+class CompletionOutput:
+    """Compatibility class to match VLLM's CompletionOutput structure."""
+    index: int
+    text: str
+    token_ids: Optional[List[int]] = None
+    cumulative_logprob: Optional[float] = None
+    logprobs: Optional[Dict] = None
+    finish_reason: Optional[str] = None
+    stop_reason: Optional[str] = None
+
+@dataclass
+class RequestOutput:
+    """Compatibility class to match VLLM's RequestOutput structure."""
+    prompt: str
+    outputs: List[CompletionOutput]
+    request_id: Optional[str] = None
+    finished: bool = True
 
 class VLLMSampler:
     def __init__(self, model_name: str, 
@@ -12,47 +46,83 @@ class VLLMSampler:
                  gpu_memory_utilization: float = 0.9, 
                  trust_remote_code: bool = True, 
                  n: int = 5, 
-                 top_p: float = None, 
+                 top_p: float = 1.0, 
                  temperature: float = 1.0, 
                  stop_sequences: List[str] = None, 
-                 max_tokens: int = 4096,
-                 prompt_func: Callable = decomp_create_prompt):
-        self.llm = LLM(model=model_name, tensor_parallel_size=tensor_parallel_size, max_model_len=max_model_len, gpu_memory_utilization=gpu_memory_utilization, trust_remote_code=trust_remote_code)
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+                 max_tokens: int = 4096):
+        self.load_model(model_name, tensor_parallel_size, max_model_len, gpu_memory_utilization, trust_remote_code)
         self.n = n
         self.top_p = top_p
         self.temperature = temperature
         self.stop_sequences = stop_sequences
         self.max_tokens = max_tokens
-        self.prompt_func = prompt_func
         
         self.max_prompt_tokens = max_model_len // 2
-        # self.sampling_params = SamplingParams(n=n, top_p=top_p, temperature=temperature, max_tokens=max_tokens)
         
     def _token_len(self, text: str) -> int:
         return len(self.tokenizer.encode(text))
+    
+    def load_model(self, model_name: str, tensor_parallel_size: int = 1, max_model_len: int = 4096, gpu_memory_utilization: float = 0.9, trust_remote_code: bool = True):
+        try:
+            # Clean up any existing model first
+            if hasattr(self, 'llm') and self.llm is not None:
+                self.cleanup()
+                
+            # Initialize with additional stability parameters
+            self.llm = LLM(
+                model=model_name, 
+                tensor_parallel_size=tensor_parallel_size, 
+                max_model_len=max_model_len, 
+                gpu_memory_utilization=gpu_memory_utilization, 
+                trust_remote_code=trust_remote_code,
+                # Add stability parameters
+                disable_log_stats=True,  # Reduce logging overhead
+                enable_prefix_caching=False,  # Disable caching to avoid threading issues
+            )
+            self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        except Exception as e:
+            print(f"Error loading model {model_name}: {e}")
+            traceback.print_exc()
+            raise
     
     
     def _truncate_prompt(self, prompt: str, max_prompt_tokens: int) -> str:
         return self.tokenizer.decode(self.tokenizer.encode(prompt)[:max_prompt_tokens])
         
 
-    def sample(self, input_data: str, input_type: str, opt_level: str = "O0", max_tokens: int = None) -> str:
-        
-        prompt = self.prompt_func(input_data, input_type, opt_level)
+    def sample(self, prompt: str, max_tokens: int = None, n: int = None, top_p: float = None, temperature: float = None) -> str:
+        if self.llm is None:
+            raise ValueError("LLM is not initialized, you may have called cleanup() and then called sample() without calling load_model()")
         prompt = self._truncate_prompt(prompt, self.max_prompt_tokens)
         
         if max_tokens is None:
             input_len = self._token_len(prompt)
             max_tokens = self.max_tokens - input_len - BUFFER_TOKENS
             
-        
-        sampling_params = SamplingParams(n=self.n, top_p=self.top_p, temperature=self.temperature, max_tokens=max_tokens)
+        if n is None:
+            n = self.n
+        if top_p is None:
+            top_p = self.top_p
+        if temperature is None:
+            temperature = self.temperature
+            
+        sampling_params = SamplingParams(n=n, top_p=top_p, temperature=temperature, max_tokens=max_tokens)
+         # # Handle None values for sampling params
+        # sampling_params_kwargs = {
+        #     'n': n,
+        #     'temperature': temperature,
+        #     'max_tokens': max_tokens
+        # }
+        # if top_p is not None:
+        #     sampling_params_kwargs['top_p'] = top_p
+            
+        # sampling_params = SamplingParams(**sampling_params_kwargs)
         outputs = self.llm.generate(prompt, sampling_params)
         return outputs
     
-    def sample_batch(self, input_data: List[str], input_type: str, opt_level: str = "O0", max_tokens: int = None) -> List[str]:
-        prompts = [self.prompt_func(input_data, input_type, opt_level) for input_data in input_data]
+    def sample_batch(self, prompts: List[str], max_tokens: int = None, n: int = None, top_p: float = None, temperature: float = None) -> List[str]:
+        if self.llm is None:
+            raise ValueError("LLM is not initialized, you may have called cleanup() and then called sample_batch() without calling load_model()")
         prompts = [self._truncate_prompt(prompt, self.max_prompt_tokens) for prompt in prompts]
         
         if max_tokens is None:
@@ -61,7 +131,345 @@ class VLLMSampler:
             if max_tokens < 0:
                 raise ValueError(f"Max tokens is too small for the input data. the max input length is {input_len} tokens, and we had max_tokens {self.max_tokens} tokens = self.max_tokens {self.max_tokens} - input_len {input_len} - BUFFER_TOKENS {BUFFER_TOKENS}")
             
-        sampling_params = SamplingParams(n=self.n, top_p=self.top_p, temperature=self.temperature, max_tokens=max_tokens)
+        if n is None:
+            n = self.n
+        if top_p is None:
+            top_p = self.top_p
+        if temperature is None:
+            temperature = self.temperature
+            
+        sampling_params = SamplingParams(n=n, top_p=top_p, temperature=temperature, max_tokens=max_tokens)
+               # Handle None values for sampling params
+        # sampling_params_kwargs = {
+        #     'n': n,
+        #     'temperature': temperature,
+        #     'max_tokens': max_tokens
+        # }
+        # if top_p is not None:
+        #     sampling_params_kwargs['top_p'] = top_p
+            
+        # sampling_params = SamplingParams(**sampling_params_kwargs)
         outputs = self.llm.generate(prompts, sampling_params)
         return outputs
         
+    def cleanup(self):
+        del self.llm
+        del self.tokenizer
+        self.llm = None
+        self.tokenizer = None
+        try: 
+            gc.collect()
+            torch.cuda.empty_cache()
+            torch.distributed.destroy_process_group()
+            
+        except Exception as e:
+            traceback.print_exc()
+
+
+
+BUFFER_TOKENS = 32
+
+class VLLMSamplerClientServer:
+    def __init__(self, model_name: str, 
+                 tensor_parallel_size: int = 1,
+                 max_model_len: int = 4096,
+                 gpu_memory_utilization: float = 0.9,
+                 trust_remote_code: bool = True,
+                 n: int = 5,
+                 top_p: float = None,
+                 temperature: float = 1.0,
+                 stop_sequences: List[str] = None,
+                 max_tokens: int = 4096,
+                 port: int = None,
+                 api_key: str = None,
+                 startup_timeout: int = 300):
+        
+        self.model_name = model_name
+        self.tensor_parallel_size = tensor_parallel_size
+        self.max_model_len = max_model_len
+        self.gpu_memory_utilization = gpu_memory_utilization
+        self.trust_remote_code = trust_remote_code
+        self.n = n
+        self.top_p = top_p
+        self.temperature = temperature
+        self.stop_sequences = stop_sequences or []
+        self.max_tokens = max_tokens
+        self.startup_timeout = startup_timeout
+        
+        # Generate random port if not specified
+        self.port = port or random.randint(8000, 9000)
+        
+        # Generate random API key if not specified
+        self.api_key = api_key or ''.join(random.choices(string.ascii_letters + string.digits, k=20))
+        
+        self.base_url = f"http://localhost:{self.port}/v1"
+        self.server_process = None
+        self.client = None
+        
+        self.max_prompt_tokens = max_model_len // 2
+        
+        
+         
+        self._cleanup_called = False
+        
+        # Register signal handlers and atexit for this instance
+        signal.signal(signal.SIGINT, self._signal_handler)   # Ctrl+C
+        signal.signal(signal.SIGTERM, self._signal_handler)  # Termination
+        atexit.register(self.cleanup)
+        
+        # Start the server
+        self.start_server()
+    
+    def start_server(self):
+        """Start the vLLM server as a subprocess."""
+        cmd = [
+            "vllm", "serve", self.model_name,
+            "--dtype", "auto",
+            "--api-key", self.api_key,
+            "--port", str(self.port),
+            "--tensor-parallel-size", str(self.tensor_parallel_size),
+            "--max-model-len", str(self.max_model_len),
+            "--gpu-memory-utilization", str(self.gpu_memory_utilization),
+        ]
+        
+        if self.trust_remote_code:
+            cmd.append("--trust-remote-code")
+        
+        print(f"Starting vLLM server on port {self.port}...")
+        print(f"Command: {' '.join(cmd)}")
+        
+        # Start the server process
+        self.server_process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            preexec_fn=os.setsid  # Create new process group for clean shutdown
+        )
+        
+        # Wait for server to be ready
+        self._wait_for_server()
+        
+        # Initialize OpenAI client
+        self.client = OpenAI(
+            base_url=self.base_url,
+            api_key=self.api_key
+        )
+        
+        print(f"vLLM server ready on port {self.port}")
+    
+    def _wait_for_server(self):
+        """Wait for the server to be ready by checking the health endpoint."""
+        start_time = time.time()
+        
+        # Monitor server output in a separate thread
+        def monitor_output():
+            for line in iter(self.server_process.stdout.readline, ''):
+                print(f"[vLLM Server] {line.strip()}")
+                if "Application startup complete" in line:
+                    return
+        
+        monitor_thread = threading.Thread(target=monitor_output, daemon=True)
+        monitor_thread.start()
+        
+        while time.time() - start_time < self.startup_timeout:
+            try:
+                # Check if process is still running
+                if self.server_process.poll() is not None:
+                    raise RuntimeError("vLLM server process terminated unexpectedly")
+                
+                # Try to connect to the server
+                response = requests.get(f"http://localhost:{self.port}/health", timeout=5)
+                if response.status_code == 200:
+                    return
+                    
+            except requests.exceptions.RequestException:
+                pass
+            
+            time.sleep(2)
+        
+        # If we get here, the server didn't start in time
+        self.cleanup()
+        raise TimeoutError(f"vLLM server failed to start within {self.startup_timeout} seconds")
+    
+    def _token_len(self, text: str) -> int:
+        """Estimate token length (rough approximation)."""
+        return len(text.split()) * 1.3  # Rough estimate, could be improved
+    
+    def _truncate_prompt(self, prompt: str, max_prompt_tokens: int) -> str:
+        """Truncate prompt to fit within token limits (rough approximation)."""
+        words = prompt.split()
+        estimated_tokens = len(words) * 1.3
+        
+        if estimated_tokens <= max_prompt_tokens:
+            return prompt
+        
+        # Rough truncation
+        target_words = int(max_prompt_tokens / 1.3)
+        return ' '.join(words[:target_words])
+    
+    def sample(self, prompt: str, max_tokens: int = None, n: int = None, 
+               top_p: float = None, temperature: float = None):
+        """Generate samples using the vLLM server."""
+        if self.client is None:
+            raise ValueError("Server is not running. Call start_server() first.")
+        
+        # Truncate prompt if necessary
+        prompt = self._truncate_prompt(prompt, self.max_prompt_tokens)
+        
+        # Set defaults
+        if max_tokens is None:
+            input_len = self._token_len(prompt)
+            max_tokens = self.max_tokens - input_len - BUFFER_TOKENS
+            max_tokens = max(max_tokens, 1)  # Ensure positive
+            
+        if n is None:
+            n = self.n
+        if top_p is None:
+            top_p = self.top_p
+        if temperature is None:
+            temperature = self.temperature
+        
+        try:
+            response = self.client.completions.create(
+                model=self.model_name,
+                prompt=prompt,
+                max_tokens=max_tokens,
+                n=n,
+                temperature=temperature,
+                top_p=top_p,
+                stop=self.stop_sequences if self.stop_sequences else None, 
+                # add_special_tokens=True
+                
+            )
+            
+            # Create CompletionOutput objects to match VLLM format
+            outputs = []
+            for i, choice in enumerate(response.choices):
+                completion_output = CompletionOutput(
+                    index=i,
+                    text=choice.text,
+                    finish_reason=choice.finish_reason
+                )
+                outputs.append(completion_output)
+            
+            # Return list with single RequestOutput object to match original VLLM behavior
+            return [RequestOutput(
+                prompt=prompt,
+                outputs=outputs
+            )]
+            
+        except Exception as e:
+            print(f"Error during sampling: {e}")
+            raise
+    
+    def sample_batch(self, prompts: List[str], max_tokens: int = None, n: int = None,
+                    top_p: float = None, temperature: float = None):
+        """Generate samples for multiple prompts."""
+        results = []
+        
+        for prompt in prompts:
+            result = self.sample(prompt, max_tokens, n, top_p, temperature)
+            results.extend(result)  # result is a list, so extend instead of append
+        
+        return results
+    
+    def chat_completion(self, messages: List[Dict[str, str]], max_tokens: int = None,
+                       n: int = None, top_p: float = None, temperature: float = None) -> List[str]:
+        """Generate chat completions using the chat API."""
+        if self.client is None:
+            raise ValueError("Server is not running. Call start_server() first.")
+        
+        # Set defaults
+        if max_tokens is None:
+            max_tokens = self.max_tokens
+        if n is None:
+            n = self.n
+        if top_p is None:
+            top_p = self.top_p
+        if temperature is None:
+            temperature = self.temperature
+        
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model_name,
+                messages=messages,
+                max_tokens=max_tokens,
+                n=n,
+                temperature=temperature,
+                top_p=top_p,
+                stop=self.stop_sequences if self.stop_sequences else None
+            )
+            
+            return [choice.message.content for choice in response.choices]
+            
+        except Exception as e:
+            print(f"Error during chat completion: {e}")
+            raise
+    
+    def is_server_running(self) -> bool:
+        """Check if the server is still running."""
+        if self.server_process is None:
+            return False
+        
+        # Check if process is still alive
+        if self.server_process.poll() is not None:
+            return False
+        
+        # Try to make a health check request
+        try:
+            response = requests.get(f"http://localhost:{self.port}/health", timeout=5)
+            return response.status_code == 200
+        except requests.exceptions.RequestException:
+            return False
+    
+    def _signal_handler(self, signum, frame):
+        """Handle interrupt signals."""
+        print(f"\nReceived signal {signum}, cleaning up...")
+        self.cleanup()
+        sys.exit(0)
+    
+    def __enter__(self):
+        """Context manager entry."""
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Context manager exit with cleanup."""
+        self.cleanup()
+    
+    def __del__(self):
+        """Destructor cleanup as last resort."""
+        if not self._cleanup_called:
+            self.cleanup()
+    
+    def cleanup(self):
+        """Clean up the server process."""
+        if self._cleanup_called:
+            return
+            
+        self._cleanup_called = True
+        
+        if self.server_process is not None:
+            print("Shutting down vLLM server...")
+            
+            try:
+                # Send SIGTERM to the process group
+                os.killpg(os.getpgid(self.server_process.pid), signal.SIGTERM)
+                
+                # Wait for graceful shutdown
+                try:
+                    self.server_process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    # Force kill if it doesn't shut down gracefully
+                    print("Force killing vLLM server...")
+                    os.killpg(os.getpgid(self.server_process.pid), signal.SIGKILL)
+                    self.server_process.wait()
+                    
+            except (ProcessLookupError, OSError, AttributeError):
+                # Process already terminated or doesn't exist
+                pass
+            
+            self.server_process = None
+            print("vLLM server shut down")
+        
+        self.client = None
