@@ -315,6 +315,11 @@ class StorageCache:
         key = self._make_key(is_synthetic, test_case_idx, flags, func_def, suffix)
         file_dest = os.path.join(self.cache_dir, key)
         shutil.copy(file_path, file_dest)
+
+#         self.cache[key] = file_dest
+#         self.update_cache()
+#         return file_dest
+
         logger.debug(f"Cached file to {file_dest}")
         
     def get_file(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
@@ -1376,7 +1381,9 @@ class ExebenchEvaluator:
                 os.remove(temp_file_path)
 
             except subprocess.CalledProcessError as e:
+
                 logger.debug(
+
                     f"Compilation failed for decompilation target '{self.func_name}': "
                     f"Command '{e.cmd}' returned code {e.returncode}. "
                     f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
@@ -1401,7 +1408,9 @@ class ExebenchEvaluator:
                     f"{minimal_wrapper}"
                 ) from e
             except (OSError, IOError) as e:
+
                 logger.debug(
+
                     f"File system error during decompilation target compilation for '{self.func_name}': {e} "
                     f"(data_type={data_type}, error_code={getattr(e, 'errno', None)}, "
                     f"output_dir={output_dir}, temp_file={temp_file_path})"
@@ -1416,7 +1425,9 @@ class ExebenchEvaluator:
                     shutil.rmtree(output_dir)
                 raise RuntimeError(f"File system error during compilation: {e}") from e
             except Exception as e:
+
                 logger.debug(
+
                     f"Unexpected error during decompilation target compilation for '{self.func_name}': "
                     f"{e} ({type(e).__name__}) "
                     f"(data_type={data_type}, flags={compiler_flags}, "
@@ -1435,16 +1446,24 @@ class ExebenchEvaluator:
             # Track this directory for later cleanup
             self._temp_dirs.append(output_dir)
             
-            if self.storage_cache is not None and self.save_cache:
-                self.storage_cache.cache_file(
+
+            if self.storage_cache is not None:
+                new_exe_path = self.storage_cache.cache_file(
                     file_path=exe_path,
                     is_synthetic=False,
                     test_case_idx=0, 
                     flags=merged_flags,
                     func_def=func_def,
                     suffix = storage_suffix,
-            )
 
+                )
+                os.remove(exe_path)
+                # Remove output_dir if it is empty
+                if not os.listdir(output_dir):
+                    os.rmdir(output_dir)
+                exe_path = new_exe_path
+
+        assert os.path.exists(exe_path)
         return Path(exe_path)
 
     def decompile_exebench_function(self, binary_path, function_address, decompile_timeout=DEFAULT_DECOMPILE_TIMEOUT) -> Dict[str, Dict[str, Any]]:
