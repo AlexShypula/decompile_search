@@ -1,11 +1,11 @@
 #!/bin/bash
 
 # Shared configuration
-PREFIX=results_asm_compile_caching_strip
-DECOMPILE_OPT_FLAGS=""
-STRIP_DECOMPILE_OPT_FLAGS="-O0,-O2"
-GET_REFERENCE_OUTPUTS=False
-NUM_PROC=40
+PREFIX=results_asm_compile_caching_no_strip
+DECOMPILE_OPT_FLAGS="-O0,-O2"
+STRIP_DECOMPILE_OPT_FLAGS=""
+GET_REFERENCE_OUTPUTS=True
+NUM_PROC=20
 
 # Test real
 N=-1

@@ -77,7 +77,8 @@ class EvalConfig:
     n_jobs: int = 4
     shuffle: bool = False
     save_filtered_results: bool = False
-
+    save_cache: bool = False
+    
 def process_row(row, args: EvalConfig):
     reference_output = row.get("reference_output")
     generations = row.get(args.generations_column, [])
@@ -93,12 +94,12 @@ def process_row(row, args: EvalConfig):
         idx_result = {}
         try:
             # import pdb; pdb.set_trace()
-            evaluator = ExebenchEvaluator(row)
+            evaluator = ExebenchEvaluator(row, save_cache=args.save_cache)
             eval_result = evaluator.evaluate(
                 decompiled_func=gen,
                 reference_output=reference_output,
                 data_type=args.data_type,
-                compiler_flags=args.compiler_flags
+                compiler_flags=args.compiler_flags, 
             )
             compilation_failed = eval_result.get("compilation_failed", False)
             run_failed = eval_result.get("run_failed", False)
@@ -122,10 +123,27 @@ def process_row(row, args: EvalConfig):
             idx_result["io_percentage"] = io_percentage
             idx_result["asm_dist"] = asm_distance
             idx_result["c_dist"] = c_distance
+            idx_result["reference_func_asm"] = eval_result.get("reference_func_asm")
+            idx_result["generated_func_asm"] = eval_result.get("decompiled_func_asm")
+            idx_result["reference_func"] = eval_result.get("reference_func")
+            idx_result["generated_func"] = eval_result.get("decompiled_func")
+            idx_result["compilation_errors"] = eval_result.get("compilation_errors")
+            idx_result["runtime_errors"] = eval_result.get("runtime_errors")
+            ## Let's not include the output to save space, but we could always modify if desired for feedback
+            # idx_result["reference_output"] = eval_result.get("reference_output")
+            # idx_result["decompiled_output"] = eval_result.get("decompiled_output")
             row_results[gen_idx] = idx_result
         except Exception as e:
-            traceback.print_exc()
+            # if args.debug:
+            #     traceback.print_exc()
+            # else:
+            logging.error(f"Error evaluating {row['fname']}: {e} with traceback: {traceback.format_exc()}")
             continue
+        finally:
+            try:
+                evaluator.clear_cache()
+            except Exception as e:
+                logging.error(f"Failed to clear cache for {row['fname']}: {e}")
     return row_results
 
 def compute_best_of_n_stats(all_results, output_dir):
@@ -160,8 +178,10 @@ def compute_best_of_n_stats(all_results, output_dir):
             best_io_percentage = 0.0
             best_asm_distance = float('inf')
             best_c_distance = float('inf')
-            for i in range(N):
-                res = row_results.get(i) # or row_results.get(str(i))
+            # Sort keys to ensure consistent "first N" selection (handle both string and int keys)
+            available_keys = sorted(row_results.keys(), key=lambda x: int(x) if str(x).isdigit() else float('inf'))
+            for i, key in enumerate(available_keys[:N]):
+                res = row_results.get(key)
                 if res is None:
                     continue
                 if not res.get("compilation_failed", True):

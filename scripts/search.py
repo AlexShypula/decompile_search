@@ -4,7 +4,7 @@ from scripts.inference import run_batch_inference, setup_logging, prepare_batch_
 from scripts.evaluator import process_row as evaluate_decompiled_row
 from scripts.evaluator import tqdm_joblib 
 from scripts.create_training_pairs import extract_input_data
-from src.models.vllm_sampler import VLLMSampler
+from src.models.vllm_sampler import VLLMSampler, VLLMSamplerClientServer
 from src.utils.reward_func import reward_func
 from src.utils.prompt import edit_create_prompt, extract_c_function
 from src.utils.exebench import ExebenchEvaluator, extract_compilation_error
@@ -190,7 +190,9 @@ def reward_func_wrapper(result_dict: dict, cfg: SearchConfig, learned_c_weight: 
     
     
 
-def edit_process_row(row, cfg, llm, iteration: int):
+def edit_process_row(row, cfg, llm, iteration: int, override_client = None):
+    logger = logging.getLogger(__name__)
+    function_name = row.get('fname', 'unknown')
     ### get the results 
     if iteration == 1:
         results_column_name = cfg.results_column_name
@@ -239,7 +241,8 @@ def edit_process_row(row, cfg, llm, iteration: int):
     
     ## run inference 
     n = cfg.search_breadth // width
-    llm_outputs = llm.sample_batch(prompts, n=n, top_p=cfg.edit_top_p, temperature=cfg.edit_temperature)
+    logger.debug(f"Running inference with {n} samples per prompt for {function_name} iteration {iteration}")
+    llm_outputs = llm.sample_batch(prompts, n=n, top_p=cfg.edit_top_p, temperature=cfg.edit_temperature, override_client=override_client)
     
     generations_dict = {}
     all_gen_idx = 0
@@ -280,6 +283,7 @@ def edit_process_row(row, cfg, llm, iteration: int):
     reference_output = row[cfg.reference_output_column]
     
     evaluated_results = {}
+    logger.debug(f"Evaluating {len(generations_dict)} generations for {function_name} iteration {iteration}")
     for i, gen_dict in generations_dict.items():
         idx_result = gen_dict
         eval_result = ee.evaluate(gen_dict["extracted_function"], reference_output, reference_asm, 
@@ -304,7 +308,7 @@ def edit_process_row(row, cfg, llm, iteration: int):
         evaluated_results[i] = idx_result
         if pbar is not None:
             pbar.update(1)
-            pbar.set_description(f"Evaluating generations {pbar.n}/{len(generations_dict)}")
+            pbar.set_description(f"Evaluating generations {pbar.n}/{len(generations_dict)} for {function_name} iteration {iteration}")
     if pbar is not None:
         pbar.close()
     
@@ -324,10 +328,18 @@ def edit_process_row(row, cfg, llm, iteration: int):
 
 def iteratively_edit_process_row(row, cfg, llm): 
     
+    
+    
+
+        
+    _override_client = llm.make_client() if isinstance(llm, VLLMSamplerClientServer) else None
+        
+    
     for i in range(1, cfg.search_depth + 1):
-        row = edit_process_row(row, cfg, llm, i)
+        row = edit_process_row(row, cfg, llm, i, _override_client)
         if row[f"edit_step_successful_{i}"]:
             break
+        
     return row
     
     
@@ -389,8 +401,8 @@ def main():
     logger.info(f"CUDA_VISIBLE_DEVICES: {os.environ['CUDA_VISIBLE_DEVICES']}")
     logger.info(f"Doing all checks...")
     
-    if cfg.debug:
-        cfg.parallel_row_processing_workers = 1
+    # if cfg.debug:
+    #     cfg.parallel_row_processing_workers = 1
         
     assert cfg.early_stop_strategy in ["io_correct", "c_dist"], f"early_stop_strategy must be either io_correct or c_dist, got {cfg.early_stop_strategy}"
     
@@ -504,8 +516,13 @@ def main():
     
     logger.info(f"After decompilation, {len(successful_rows) / len(decompiled_results) * 100:.2f}% of rows are successful: {len(successful_rows)}/{len(decompiled_results)}")
     logger.info(f"After decompilation, {len(unsuccessful_rows) / len(decompiled_results) * 100:.2f}% of rows are unsuccessful: {len(unsuccessful_rows)}/{len(decompiled_results)}")
+    
+    if cfg.parallel_row_processing_workers > 1:
+        SamplerClass = VLLMSamplerClientServer
+    else:
+        SamplerClass = VLLMSampler
             
-    edit_llm = VLLMSampler(
+    edit_llm = SamplerClass(
         model_name=cfg.edit_model_path,
         tensor_parallel_size=cfg.tensor_parallel_size,
         max_model_len=cfg.max_model_len,
@@ -531,12 +548,14 @@ def main():
     desc = f"Editing {n_unsuccessful_rows}/{total_rows}, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows success rate: {n_new_successful_rows / n_unsuccessful_rows * 100:.2f}%"
     
     n_remaining_rows = len(unsuccessful_rows)
-    logger.info(f"Editing {n_remaining_rows}/{total_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows")
+    n_rows_attempted = 0
+    logger.info(f"Editing {n_remaining_rows}/{total_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows, {n_rows_attempted}/{n_unsuccessful_rows} rows attempted")
     
     
-    with tqdm(total=total_successful_rows, desc=desc) as progress_bar:
-    # with tqdm_joblib(tqdm(total=total_successful_rows, desc=desc)) as progress_bar:
-        for edited_row in Parallel(n_jobs=cfg.parallel_row_processing_workers, prefer="threads", return_as="generator")(
+    with tqdm(total=n_unsuccessful_rows, desc=desc, position=0, leave=True) as progress_bar:
+    # with tqdm_joblib(tqdm(total=n_unsuccessful_rows, desc=desc, position=0, leave=True)) as progress_bar:
+        for edited_row in Parallel(n_jobs=cfg.parallel_row_processing_workers, prefer="threads", return_as="generator_unordered")(
+        # for edited_row in Parallel(n_jobs=cfg.parallel_row_processing_workers, return_as="generator_unordered")(
             delayed(iteratively_edit_process_row)(row, cfg, edit_llm) for row in unsuccessful_rows.to_dict('records')
         ):
             
@@ -555,9 +574,10 @@ def main():
                 new_unsuccessful_rows.append(edited_row)
                 n_new_unsuccessful_rows += 1
             n_remaining_rows -= 1
-                
+            n_rows_attempted += 1
+            # Manually update the progress bar
             progress_bar.update(1)
-            desc = f"Editing {n_remaining_rows}/{n_unsuccessful_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows success rate: {n_new_successful_rows / n_unsuccessful_rows * 100:.2f}%"
+            desc = f"Editing {n_remaining_rows}/{n_unsuccessful_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows success rate: {n_new_successful_rows / n_rows_attempted * 100:.2f}%, {n_rows_attempted}/{n_unsuccessful_rows} rows attempted"
             progress_bar.set_description(desc)
             logging.debug(desc)
     
@@ -587,6 +607,9 @@ def main():
     tracker = create_fixed_tracker(cfg)
     track_completed_rows(tracker, all_rows, cfg, logger)
     logger.info(f"Visualizations saved to {cfg.output_dir}")
+    
+    logger.info(f"After editing, {len(successful_rows) / len(decompiled_results) * 100:.2f}% of rows are successful: {len(successful_rows)}/{len(decompiled_results)}")
+    logger.info(f"After editing, {len(unsuccessful_rows) / len(decompiled_results) * 100:.2f}% of rows are unsuccessful: {len(unsuccessful_rows)}/{len(decompiled_results)}")
     
     
     

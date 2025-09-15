@@ -40,6 +40,7 @@ import copy
 import yaml
 from dataclasses import dataclass, field
 import os 
+from src.utils.prompt import clean_decompiled_source, decomp_create_prompt, extract_c_function
 
 from src.models.vllm_sampler import VLLMSampler
 
@@ -65,65 +66,6 @@ def setup_logging(debug=False, log_file=None):
         file_handler.setFormatter(formatter)
         root_logger.addHandler(file_handler)
 
-
-def extract_c_function(response: str, stop_sequences: List[str] = None) -> str:
-    """Extract C function code from LLM response"""
-    
-    # First, truncate at stop sequences if provided
-    if stop_sequences:
-        for stop_seq in stop_sequences:
-            if stop_seq in response:
-                response = response.split(stop_seq)[0]
-    
-    # Look for code between ```c and ``` or similar patterns
-    patterns = [
-        r'```c\s*\n(.*?)\n```',
-        r'```\s*\n(.*?)\n```', 
-        r'```c(.*?)```',
-        r'```(.*?)```'
-    ]
-    
-    for pattern in patterns:
-        match = re.search(pattern, response, re.DOTALL)
-        if match:
-            return match.group(1).strip()
-    
-    # If no code blocks found, try to extract function-like content
-    # Look for patterns like "type functionname(" 
-    lines = response.split('\n')
-    function_lines = []
-    in_function = False
-    brace_count = 0
-    
-    for line in lines:
-        # Check if this looks like a function definition
-        if not in_function and re.search(r'\w+\s+\w+\s*\([^)]*\)\s*\{?', line):
-            in_function = True
-            function_lines.append(line)
-            brace_count += line.count('{') - line.count('}')
-        elif in_function:
-            function_lines.append(line)
-            brace_count += line.count('{') - line.count('}')
-            if brace_count <= 0 and '}' in line:
-                break
-    
-    if function_lines:
-        return '\n'.join(function_lines).strip()
-    
-    # Last resort: return the whole response
-    return response.strip()
-
-
-def clean_decompiled_source(decompiled_source: str) -> str:
-    """Clean decompiled source code"""
-    # Remove all comments
-    decompiled_source = re.sub(r'/\*.*?\*/', '', decompiled_source, flags=re.DOTALL)
-    decompiled_source = re.sub(r'//.*?\n', '', decompiled_source, flags=re.DOTALL)
-    # Remove all empty lines
-    decompiled_source = re.sub(r'\n\n+', '\n', decompiled_source, flags=re.DOTALL)
-    # Remove all lines that only contain whitespace
-    decompiled_source = re.sub(r'^\s*$', '', decompiled_source, flags=re.MULTILINE)
-    return decompiled_source
 
 
 def prepare_batch_inputs(
@@ -163,6 +105,9 @@ def prepare_batch_inputs(
                 logger.warning(f"Could not extract input data from sample {i} column '{input_column}'")
                 continue
             
+            # prompt formatting is done in the VLLM sampler
+            # input_data = decomp_create_prompt(input_data, input_type, opt_level)
+            
             # Get function info
             func_name = sample.get("fname", "unknown")
             func_signature = sample.get("func_signature", "")
@@ -200,18 +145,16 @@ def run_batch_inference(
     
     logger = logging.getLogger(__name__)
     
-    # Prepare prompts for batch processing
-    # If num_samples > 1, we need to repeat each prompt
-    prompts = [
-        batch_input["input_data"] for batch_input in batch_inputs
-    ]
-    
+    # Create prompts for batch processing
+    prompts = []
+    for batch_input in batch_inputs:
+        prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
+        prompts.append(prompt)
     
     logger.info(f"Running batch inference on {len(prompts)} prompts ({len(batch_inputs)} samples)")
     
     # Run inference
-    # outputs = llm.generate(prompts, sampling_params)
-    batched_outputs = llm.sample_batch(prompts, input_type, opt_level)
+    batched_outputs = llm.sample_batch(prompts)
     
     # Process results
     results = []
