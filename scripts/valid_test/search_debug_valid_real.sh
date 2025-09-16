@@ -1,0 +1,1 @@
+python scripts/search.py --config_path configs/valid_test/debug_search_config.yaml

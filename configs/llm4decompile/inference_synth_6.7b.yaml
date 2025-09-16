@@ -1,5 +1,5 @@
 input_file: "/workspaces/decompile_search/data/exebench_mining/test_synth/reeval_results/filtered_results.jsonl"
-output_dir: "/workspaces/decompile_search/data/exebench_mining/test_synth/reeval_results/inference_6.7b"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/test_synth/reeval_results/inference_6.7b_n32"
 input_column: "decompile.source"
 model_name: LLM4Binary/llm4decompile-6.7b-v2
 tensor_parallel_size: 8
@@ -9,7 +9,7 @@ trust_remote_code: true
 temperature: 0.8
 top_p: 1.0
 top_k: -1
-num_samples: 1
+num_samples: 32
 max_tokens: 4096
 stop_sequences: ['#', '\n\n\n']
 debug: false

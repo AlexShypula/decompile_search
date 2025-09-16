@@ -1,0 +1,79 @@
+# Example Search Configuration
+# This shows all available options with typical values
+
+# Input/Output
+input_file: "data/my_input.jsonl"
+output_dir: "search_results"
+
+# Column names in the input data
+decompilation_input_column: "decompile-O0.source"  # For initial decompilation (if decompile=True)
+ghidra_input_column: "decompile-O0.source"         # Ghidra decompiled source for context
+edit_input_column: "generations"                   # Initial generations to edit
+results_column_name: "results"                     # Pre-computed evaluation results (if decompile=False)
+
+# Model paths
+edit_model_path: "path/to/edit/model"              # Required: Path to the editing model
+decompile_model_name: null                         # Only needed if decompile=True
+
+# Search strategy
+decompile: false                                   # Set to true if you need initial decompilation
+early_stop_strategy: "io_correct"                  # "io_correct" or "c_dist" 
+skip_execution: false                              # Set true to skip I/O testing (faster but less accurate)
+
+# Compiler settings
+opt_level: "O0"
+compiler_flags: "-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
+
+# Search parameters
+search_depth: 4                                    # Number of iterative refinement steps
+search_breadth: 8                                  # Candidates generated per iteration
+search_beam_width: 2                               # Top candidates kept for next iteration
+
+# Performance settings
+parallel_exebench_workers: 10                      # Workers for evaluation
+parallel_row_processing_workers: 3                 # Workers for processing rows
+
+# VLLM settings
+tensor_parallel_size: 1
+max_model_len: 4096
+gpu_memory_utilization: 0.9
+trust_remote_code: true
+
+# LLM generation parameters (for decompilation, if enabled)
+decompile_temperature: 0.7
+decompile_top_p: 0.9
+decompile_top_k: -1
+decompile_num_samples: 1
+decompile_max_tokens: 512
+decompile_stop_sequences: ['#', '\n\n\n']
+decompile_max_workers: 40
+
+# LLM generation parameters (for editing)
+edit_temperature: 0.7
+edit_top_p: 0.9
+edit_top_k: -1
+edit_num_samples: 1
+edit_max_tokens: 512
+edit_stop_sequences: ['#', '\n\n\n']
+
+# Debugging
+debug: false
+limit: null                                        # Set to integer to limit number of samples
+start_from: 0                                      # Start from this sample index
+devices: "0,1,2,3,4,5,6,7"                        # GPU devices to use
+
+# Reward function weights (must sum to 1.0)
+compilation_weight: 0.25                           # Weight for compilation success
+asm_weight: 0.25                                   # Weight for assembly similarity
+learned_c_weight: 0.00                             # Weight for learned C similarity (not implemented)
+io_percentage_weight: 0.25                         # Weight for I/O correctness percentage
+io_correct_weight: 0.25                            # Weight for perfect I/O match
+c_weight: 0.00                                     # Weight for C code similarity (validation only)
+logspace: true                                     # Use log space for reward calculation
+
+# Prompt formatting
+edit_prompt_format: "basic_edit"                   # Options: "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"
+
+# Advanced options
+use_real_c_dist: false                             # Use ground truth C distance (validation only)
+save_cache: false                                  # Save evaluation cache (uses more storage)

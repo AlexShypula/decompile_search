@@ -1,6 +1,8 @@
 from src.utils.reward_func import reward_func
+from src.utils.prompt import edit_create_prompt, decomp_create_prompt, c_dist_prompt, clean_decompiled_source
+from src.utils.exebench import extract_compilation_error
 from dataclasses import dataclass, field
-from typing import List, Union
+from typing import List, Union, Optional
 import yaml
 import argparse
 import json
@@ -46,6 +48,7 @@ def setup_logging(debug: bool = False):
 class Config:
     # Support both single file and list of files
     input_jsonl: Union[str, List[str]]
+    optimization_level: Union[str, List[str]]
     output_directory: str 
     input_column: str # decompiled source or assembly 
     target_column: str # ground truth, i.e. func_def 
@@ -63,6 +66,8 @@ class Config:
     n_edit_preference_pairs_generations: int = 16 # Total
     n_edit_preference_pairs_with_target: int = 8
     
+    n_edit_prompts_incorrect_ratio: int = .34 # if the ratio is below this, make fewer prompts with this ratio
+    n_edit_preference_pairs_incorrect_ratio: int = .34 # if the ratio is below this, make fewer preference pairs
     
     # Reward function parameters
     compilation_weight: float = 0.20
@@ -84,18 +89,26 @@ class Config:
         if isinstance(self.input_jsonl, str):
             return [self.input_jsonl]
         return self.input_jsonl
+    
+    def get_optimization_levels(self) -> List[str]:
+        """Convert optimization_level to list format"""
+        if isinstance(self.optimization_level, str):
+            return [self.optimization_level]
+        return self.optimization_level
 
 
 def extract_input_data(item: dict, input_column: str) -> str:
     """Extract input data from item based on column specification"""
     input_data = None
-    
     if "decompile" in input_column:
         # Handle decompile.source format like in inference.py
         colname = input_column.split(".")[0]  # Extract "decompile" from "decompile.source"
-        sample_data = item.get(colname, {})
+        sample_data = item[colname]
         if isinstance(sample_data, dict):
-            input_data = sample_data.get("source", "")
+            input_data = sample_data["source"]
+            input_data = clean_decompiled_source(input_data)
+        else:
+            raise ValueError(f"Sample data is not a dictionary: {sample_data}")
     else:
         # Handle direct column access
         input_data = item.get(input_column, "")
@@ -115,6 +128,10 @@ def extract_input_data(item: dict, input_column: str) -> str:
 ## Hugginface Prompt-Only (for GRPO)
 # {"prompt": "The sky is"}
 
+## Autotrain text regression format
+# {"text": "The sky is",
+#  "target": " blue."}
+
 ## Overall Logic 
 
 # 1. Decompile: We hae 2 major steps Input -> Decompiled  
@@ -126,19 +143,111 @@ def extract_input_data(item: dict, input_column: str) -> str:
 # preference (DPO) 
 # prompt-only (GRPO)
 
+def create_all_edit_prompt_variants(
+    decompiled_input, 
+    input_data=None, 
+    reference_asm=None, 
+    decompile_asm=None, 
+    opt_level=None, 
+    compilation_errors=None, 
+    c_dist=None
+):
+    """Create all 5 variants of edit prompts"""
+    return {
+        "basic_edit": edit_create_prompt(
+            decompiled_input=decompiled_input
+        ),
+        "edit_with_ghidra": edit_create_prompt(
+            decompiled_input=decompiled_input, 
+            ghidra_input=input_data
+        ),
+        "edit_asm": edit_create_prompt(
+            decompiled_input=decompiled_input, 
+            ghidra_input=input_data, 
+            reference_asm=reference_asm, 
+            decompile_asm=decompile_asm, 
+            opt_level=opt_level
+        ),
+        "edit_asm_compiler_errors": edit_create_prompt(
+            decompiled_input=decompiled_input, 
+            ghidra_input=input_data, 
+            reference_asm=reference_asm, 
+            decompile_asm=decompile_asm, 
+            opt_level=opt_level, 
+            compiler_errors=compilation_errors
+        ),
+        "edit_asm_c_dist": edit_create_prompt(
+            decompiled_input=decompiled_input, 
+            ghidra_input=input_data, 
+            reference_asm=reference_asm, 
+            decompile_asm=decompile_asm, 
+            opt_level=opt_level, 
+            c_dist=c_dist
+        )
+    }
+    
+    
+def generate_c_dist_prompt_variants(
+    ghidra_input, 
+    decompiled_input, 
+    reference_asm, 
+    decompiled_asm, 
+    opt_level, 
+):
+    return {
+        "ghidra_and_decompiled": c_dist_prompt(
+            ghidra_input=ghidra_input, 
+            decompiled_input=decompiled_input, 
+            reference_asm=reference_asm, 
+            decompiled_asm=decompiled_asm, 
+            opt_level=opt_level, 
+        ), 
+        "ghidra_and_decompiled_asm_diff": c_dist_prompt(
+            ghidra_input=ghidra_input, 
+            decompiled_input=decompiled_input, 
+            reference_asm=reference_asm, 
+            decompiled_asm=decompiled_asm, 
+            opt_level=opt_level, 
+        )
+    }
+
 def process_row(row: dict, config: Config) -> dict:
     """Process a single row of the input data"""
     logger = logging.getLogger(__name__)
-    decompile_output_dict = {
-        "prompt_only": None, 
-        "prompt_completion": None, 
-        "preference": None, 
+   
+    prompt_only_output_dict = {
+        "decompile": [], 
+        "basic_edit": [], 
+        "edit_with_ghidra": [], 
+        "edit_asm": [], 
+        "edit_asm_compiler_errors": [], 
+        "edit_asm_c_dist": [],  
     }
-    edit_output_dict = {
-        "prompt_only": None, 
-        "prompt_completion": None, 
-        "preference": None, 
+    prompt_completion_output_dict = {
+        "decompile": [], 
+        "basic_edit": [], 
+        "edit_with_ghidra": [], 
+        "edit_asm": [], 
+        "edit_asm_compiler_errors": [], 
+        "edit_asm_c_dist": [],  
     }
+    preference_output_dict = {
+        "decompile": [], 
+        "basic_edit": [], 
+        "edit_with_ghidra": [], 
+        "edit_asm": [], 
+        "edit_asm_compiler_errors": [], 
+        "edit_asm_c_dist": [],  
+    }
+    
+    c_dist_output_dict = {
+        "ghidra_and_decompiled": [],
+        "ghidra_and_decompiled_asm_diff": [],
+    }
+    
+    
+    
+    optimization_level = row["optimization_level"]
     
     # calculate rewards for generations 
     generations = row.get(config.generations_column, [])
@@ -146,7 +255,8 @@ def process_row(row: dict, config: Config) -> dict:
         generations = [generations]
     if not isinstance(generations, list):
         logger.warning(f"Row has invalid generations in column {config.generations_column}")
-        return decompile_output_dict, edit_output_dict
+        return prompt_only_output_dict, prompt_completion_output_dict, preference_output_dict
+    
     results = row.get(config.results_column, {})
     generation_rewards = []
     for i, generation in enumerate(generations):
@@ -159,8 +269,10 @@ def process_row(row: dict, config: Config) -> dict:
         elif isinstance(results, list):
             if i < len(results):
                 result_i = results[i]
-        if result_i is None:
-            raise ValueError(f"No result found for generation {i}")
+        if result_i is None or not isinstance(result_i, dict):
+            logging.warning(f"No result found for generation {i}")
+            continue
+            # raise ValueError(f"No result found for generation {i}")
         try:
             reward = reward_func(
                 result_i,
@@ -173,40 +285,75 @@ def process_row(row: dict, config: Config) -> dict:
             )
         except Exception as e:
             raise ValueError(f"Failed to compute reward for generation {i}: {e}")
-        generation_rewards.append((generation, reward))
+        # generation_rewards.append((generation, reward))
+        generation_rewards.append({
+            "generation": generation,
+            "reward": reward,
+            "reference_func_asm": result_i.get("reference_func_asm"),
+            "generated_func_asm": result_i.get("generated_func_asm"),
+            # "decompiled_func": result_i.get("decompiled_func"),
+            "compilation_errors": extract_compilation_error(result_i.get("compilation_errors")),
+            "runtime_errors": result_i.get("runtime_errors"),
+            "io_correct": result_i.get("io_correct"),
+            "c_dist": result_i.get("c_dist", 1.0),
+        })
+        
+    if any(v == None for v in generation_rewards):
+        raise ValueError(f"Generation rewards are missing some values: {generation_rewards}, the results dict is: {results}")
         
     # deduplicate 
-    generation_rewards = list(set(generation_rewards))
+    # generation_rewards = list(set(generation_rewards))
+    seen_generation_rewards = set()
+    deduplicated_generation_rewards = []
+    for gen_reward_dict in generation_rewards:
+        if gen_reward_dict["generation"] not in seen_generation_rewards:
+            seen_generation_rewards.add(gen_reward_dict["generation"])
+            deduplicated_generation_rewards.append(gen_reward_dict)
+    generation_rewards = deduplicated_generation_rewards
         
     # sort by reward 
-    generation_rewards.sort(key=lambda x: x[1], reverse=False)
+    generation_rewards.sort(key=lambda x: x["reward"], reverse=False)
     
     # 1. Decompile 
     input_data = extract_input_data(row, config.input_column)
+    if not input_data:
+        raise ValueError(f"No input data found for row {row}, value at input column {row[config.input_column]}")
     target_data = row[config.target_column]
     if not input_data:
         raise ValueError(f"No input data found for row {row}")
     ## Prompt-Only 
-    decompile_output_dict["prompt_only"] = {"prompt": input_data}
+    
+    prompt_only_output_dict["decompile"] = [{"prompt": decomp_create_prompt(input_data, "decompiled_source")}]
+    
     ## Prompt-Completion 
-    decompile_output_dict["prompt_completion"] = {
-        "prompt": input_data, 
-        "completion": target_data, 
-    }
+    
+    prompt_completion_output_dict["decompile"] = [{  
+        "prompt": decomp_create_prompt(input_data, "decompiled_source"),
+        "completion": target_data,
+        "completion_reward": 1.0,  # Ground truth gets perfect reward
+    }]
     
     ## Preference 
     ## make all pairs 
     decompile_preference_pairs = [] 
     for i in range(len(generation_rewards)):
         for j in range(i+1, len(generation_rewards)):
-            generation_i, reward_i = generation_rewards[i]
-            generation_j, reward_j = generation_rewards[j]
+            item_i = generation_rewards[i]
+            item_j = generation_rewards[j]
+            generation_i, reward_i = item_i["generation"], item_i["reward"]
+            generation_j, reward_j = item_j["generation"], item_j["reward"]
             if reward_i != reward_j and reward_i < reward_j:
                 decompile_preference_pairs.append({
-                    "prompt": input_data, 
+                    "prompt": decomp_create_prompt(input_data, "decompiled_source"),
                     "chosen": generation_j, 
-                    "rejected": generation_i, 
+                    "rejected": generation_i,
+                    "chosen_reward": reward_j,
+                    "rejected_reward": reward_i,
+                    "reward_difference": reward_j - reward_i,
                 })
+            if len(decompile_preference_pairs) >= config.n_decompile_preference_pairs_generations:
+                break
+            
     if len(decompile_preference_pairs) < config.n_decompile_preference_pairs_generations:
         logger.debug(
             f"Fewer decompile preference pairs than desired; {len(decompile_preference_pairs)} < {config.n_decompile_preference_pairs_generations}"
@@ -217,67 +364,166 @@ def process_row(row: dict, config: Config) -> dict:
     _shuffled_generation_rewards = deepcopy(generation_rewards)
     random.shuffle(_shuffled_generation_rewards)
     for i in range(min(config.n_decompile_preference_pairs_with_target, len(_shuffled_generation_rewards))):
-        generation_i = _shuffled_generation_rewards[i][0]
+        generation_i = _shuffled_generation_rewards[i]["generation"]
+        reward_i = _shuffled_generation_rewards[i]["reward"]
+        # Target data is assumed to have the highest possible reward (1.0 or max reward)
+        target_reward = 1.0  # Assuming perfect reward for ground truth
         decompile_preference_pairs.append({
             "prompt": input_data, 
             "chosen": target_data, 
-            "rejected": generation_i, 
+            "rejected": generation_i,
+            "chosen_reward": target_reward,
+            "rejected_reward": reward_i,
+            "reward_difference": target_reward - reward_i,
         })
-    decompile_output_dict["preference"] = decompile_preference_pairs
+    # decompile_output_dict["preference"] = decompile_preference_pairs
+    preference_output_dict["decompile"] = decompile_preference_pairs
         
     # 2. Edit 
+    
     shuffled_generation_rewards = deepcopy(generation_rewards)
     random.shuffle(shuffled_generation_rewards)
-    ## Prompt-Only 
+    # use min-incorrect + remainder logic  
+    
+    ## Prompt-Only and Prompt-Completion
+    
+    ## Here is some extra logic to try to up-weigh the number of incorrect prompts in the dataset
+    ## Often in the training set, we have many correct generations because we're doing this all on the training set
+    correct_shuffled_generation_rewards = [item for item in shuffled_generation_rewards if item["io_correct"]]
+    incorrect_shuffled_generation_rewards = [item for item in shuffled_generation_rewards if not item["io_correct"]]
+    len_correct = len(correct_shuffled_generation_rewards)
+    len_incorrect = len(incorrect_shuffled_generation_rewards)
+    if len_incorrect < config.n_edit_prompts_incorrect_ratio * len_correct:
+        n_incorrect = int(config.n_edit_prompts_incorrect_ratio * len(shuffled_generation_rewards)) - len_incorrect
+        shuffled_generation_rewards = correct_shuffled_generation_rewards + incorrect_shuffled_generation_rewards[:n_incorrect]    
+    
     n_prompts = min(config.n_edit_prompts, len(shuffled_generation_rewards))
-    edit_output_dict["prompt_only"] = [{"prompt": shuffled_generation_rewards[i][0]} for i in range(n_prompts)]
-    ## Prompt-Completion 
-    edit_output_dict["prompt_completion"] = [
-        {
-            "prompt": shuffled_generation_rewards[i][0], 
-            "completion": target_data, 
-        } for i in range(n_prompts)
-    ]
+    # edit_output_dict["prompt_only"] = [{"prompt": shuffled_generation_rewards[i]["generation"]} for i in range(n_prompts)]
+    # prompt_only_generation_rewards = shuffled_generation_rewards[:n_prompts]
+    # import pdb; pdb.set_trace()
+    # generations = [item["generation"] for item in shuffled_generation_rewards]
+    # print(f"Generations: {generations}")
+    
+    for i in range(n_prompts):
+        prompt_variants = create_all_edit_prompt_variants(
+            decompiled_input=shuffled_generation_rewards[i]["generation"],
+            input_data=input_data,
+            reference_asm=shuffled_generation_rewards[i]["reference_func_asm"],
+            decompile_asm=shuffled_generation_rewards[i]["generated_func_asm"],
+            opt_level=optimization_level,
+        )
+        
+        for prompt_name, prompt in prompt_variants.items():
+            prompt_only_output_dict[prompt_name].append({
+                "prompt": prompt
+            })
+            prompt_completion_output_dict[prompt_name].append({
+                "prompt": prompt,
+                "completion": target_data,
+                "completion_reward": 1.0,  # Ground truth gets perfect reward
+                "base_generation_reward": shuffled_generation_rewards[i]["reward"],  # Reward of the base generation being edited
+            })    
+        
+        c_dist_variants = generate_c_dist_prompt_variants(
+            ghidra_input=input_data, 
+            decompiled_input=shuffled_generation_rewards[i]["generation"], 
+            reference_asm=shuffled_generation_rewards[i]["reference_func_asm"], 
+            decompiled_asm=shuffled_generation_rewards[i]["generated_func_asm"], 
+            opt_level=optimization_level,
+        )
+        
+        for prompt_name, prompt in c_dist_variants.items():
+            c_dist_output_dict[prompt_name].append({
+                "text": prompt, 
+                "target": shuffled_generation_rewards[i]["c_dist"]
+            })
+
     
     ## Preference 
     ## first make all permutations with 3 elements 
-    edit_preference_pairs = []
+    edit_preference_base_pairs = []
     all_permutations = list(permutations(generation_rewards, 3))
     random.shuffle(all_permutations)
     
+    incorrect_permutations = [permutation for permutation in all_permutations if not permutation[0]["io_correct"]]
+    correct_permutations = [permutation for permutation in all_permutations if permutation[0]["io_correct"]]
+    len_incorrect = len(incorrect_permutations)
+    len_correct = len(correct_permutations)
+    if len_incorrect < config.n_edit_preference_pairs_incorrect_ratio * len_correct:
+        n_incorrect = int(config.n_edit_preference_pairs_incorrect_ratio * len_correct) - len_incorrect
+        all_permutations = correct_permutations + incorrect_permutations[:n_incorrect]
+        
+    
     for permutation in all_permutations:
-        generation_i, reward_i = permutation[0]
-        generation_j, reward_j = permutation[1]
-        generation_k, reward_k = permutation[2]
+        item_i, item_j, item_k = permutation[0], permutation[1], permutation[2]
+        generation_i, reward_i = item_i["generation"], item_i["reward"]
+        generation_j, reward_j = item_j["generation"], item_j["reward"]
+        generation_k, reward_k = item_k["generation"], item_k["reward"]
         if (reward_i < reward_k and reward_j < reward_k): 
             ## Logic is that the prompt is improved from i to k 
             ## and that j is rejected vs. k 
-            edit_preference_pairs.append({
-                "prompt": generation_i, 
+            edit_preference_base_pairs.append({
+                "base_generation_dict": item_i,
                 "chosen": generation_k, 
-                "rejected": generation_j, 
+                "rejected": generation_j,
+                "chosen_reward": reward_k,
+                "rejected_reward": reward_j,
+                "base_reward": reward_i,
+                "reward_difference": reward_k - reward_j,
             })
-        if len(edit_preference_pairs) >= config.n_edit_preference_pairs_generations:
+        if len(edit_preference_base_pairs) >= config.n_edit_preference_pairs_generations:
             break 
         
     all_permutations = list(permutations(generation_rewards, 2))
+    incorrect_permutations = [permutation for permutation in all_permutations if not permutation[0]["io_correct"]]
+    correct_permutations = [permutation for permutation in all_permutations if permutation[0]["io_correct"]]
+    len_incorrect = len(incorrect_permutations)
+    len_correct = len(correct_permutations)
+    if len_incorrect < config.n_edit_preference_pairs_incorrect_ratio * len_correct:
+        n_incorrect = int(config.n_edit_preference_pairs_incorrect_ratio * len(all_permutations)) - len_incorrect
+        all_permutations = correct_permutations + incorrect_permutations[:n_incorrect]
+    
     random.shuffle(all_permutations)
     
     for permutation in all_permutations:
-        generation_i, reward_i = permutation[0]
-        generation_j, reward_j = permutation[1]
-        if reward_i < reward_j:
-            edit_preference_pairs.append({
-                "prompt": generation_i, 
+        item_i, item_j = permutation[0], permutation[1]
+        generation_i, reward_i = item_i["generation"], item_i["reward"]
+        generation_j, reward_j = item_j["generation"], item_j["reward"]
+        if reward_i < reward_j and generation_j != target_data:
+            target_reward = 1.0  # Ground truth gets perfect reward
+            edit_preference_base_pairs.append({
+                "base_generation_dict": item_i, 
                 "chosen": target_data, 
-                "rejected": generation_j, 
+                "rejected": generation_j,
+                "chosen_reward": target_reward,
+                "rejected_reward": reward_j,
+                "base_reward": reward_i,
+                "reward_difference": target_reward - reward_j,
             })
-        if len(edit_preference_pairs) >= config.n_edit_preference_pairs_with_target:
+        if len(edit_preference_base_pairs) >= config.n_edit_preference_pairs_with_target:
             break 
         
-    edit_output_dict["preference"] = edit_preference_pairs
+    for edit_preference_base_pair in edit_preference_base_pairs:
+        prompt_variants = create_all_edit_prompt_variants(
+            decompiled_input=edit_preference_base_pair["base_generation_dict"]["generation"],
+            input_data=input_data,
+            reference_asm=edit_preference_base_pair["base_generation_dict"]["reference_func_asm"],
+            decompile_asm=edit_preference_base_pair["base_generation_dict"]["generated_func_asm"],
+            opt_level=optimization_level,
+        )
+        for prompt_name, prompt in prompt_variants.items():
+            preference_output_dict[prompt_name].append({
+                "prompt": prompt,
+                "chosen": edit_preference_base_pair["chosen"],
+                "rejected": edit_preference_base_pair["rejected"],
+                "chosen_reward": edit_preference_base_pair["chosen_reward"],
+                "rejected_reward": edit_preference_base_pair["rejected_reward"],
+                "base_reward": edit_preference_base_pair["base_reward"],
+                "reward_difference": edit_preference_base_pair["reward_difference"],
+            })
     
-    return decompile_output_dict, edit_output_dict
+    
+    return prompt_only_output_dict, prompt_completion_output_dict, preference_output_dict, c_dist_output_dict
 
 
 def main(config: Config):
@@ -289,50 +535,59 @@ def main(config: Config):
     os.makedirs(config.output_directory, exist_ok=True)
     
     input_files = config.get_input_files()
+    optimization_levels = config.get_optimization_levels()
     input_dfs = []
-    for input_file in input_files:
-        input_dfs.append(pd.read_json(input_file, lines=True))
+    for input_file, optimization_level in zip(input_files, optimization_levels):
+        # input_dfs.append(pd.read_json(input_file, lines=True))
+        df = pd.read_json(input_file, lines=True)
+        df["optimization_level"] = optimization_level
+        input_dfs.append(df)
     
     # concatenate all input dfs 
     input_df = pd.concat(input_dfs)
+    input_df = input_df[input_df[config.results_column] != {}]
     
-    decompile_prompt_only = []
-    decompile_prompt_completion = []
-    decompile_preference = []
-    edit_prompt_only = []
-    edit_prompt_completion = []
-    edit_preference = []
+    all_dfs = {}
+    for k in ["prompt_only", "prompt_completion", "preference"]:
+        all_dfs[k] = {}
+        for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]:
+            all_dfs[k][split] = []
+            
+    all_dfs["c_dist"] = {}
+    for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
+        all_dfs["c_dist"][split] = []
     
     rows = input_df.to_dict(orient="records")
     with tqdm_joblib(tqdm(total=len(rows), desc="Processing samples", file=sys.stderr)) as pbar:
         results = Parallel(n_jobs=config.n_jobs, prefer="threads")(delayed(process_row)(row, config) for row in rows)
-    for decomp_result, edit_result in results:
-        # these two are dicts only 
-        decompile_prompt_only.append(decomp_result["prompt_only"])
-        decompile_prompt_completion.append(decomp_result["prompt_completion"])
         
-        # these are all lists 
-        decompile_preference.extend(decomp_result["preference"] or [])
-        edit_prompt_only.extend(edit_result["prompt_only"] or [])
-        edit_prompt_completion.extend(edit_result["prompt_completion"] or [])
-        edit_preference.extend(edit_result["preference"] or [])
+    for prompt_only_output_dict, prompt_completion_output_dict, preference_output_dict, c_dist_output_dict in results:
+        for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]:
+            all_dfs["prompt_only"][split].extend(prompt_only_output_dict[split])
+            all_dfs["prompt_completion"][split].extend(prompt_completion_output_dict[split])
+            all_dfs["preference"][split].extend(preference_output_dict[split])
+        for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
+            all_dfs["c_dist"][split].extend(c_dist_output_dict[split])
     
-    decompile_prompt_only = pd.DataFrame(decompile_prompt_only)
-    decompile_prompt_completion = pd.DataFrame(decompile_prompt_completion)
-    decompile_preference = pd.DataFrame(decompile_preference)
-    edit_prompt_only = pd.DataFrame(edit_prompt_only)
-    edit_prompt_completion = pd.DataFrame(edit_prompt_completion)
-    edit_preference = pd.DataFrame(edit_preference)
+                
+    for k in ["prompt_only", "prompt_completion", "preference"]:
+        for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]:
+            df = pd.DataFrame(all_dfs[k][split])
+            df.to_json(os.path.join(config.output_directory, f"{split}_{k}.jsonl"), orient="records", lines=True)
     
-    # save to jsonl 
-    decompile_prompt_only.to_json(os.path.join(config.output_directory, "decompile_prompt_only.jsonl"), orient="records", lines=True)
-    decompile_prompt_completion.to_json(os.path.join(config.output_directory, "decompile_prompt_completion.jsonl"), orient="records", lines=True)
-    decompile_preference.to_json(os.path.join(config.output_directory, "decompile_preference.jsonl"), orient="records", lines=True)
-    edit_prompt_only.to_json(os.path.join(config.output_directory, "edit_prompt_only.jsonl"), orient="records", lines=True)
-    edit_prompt_completion.to_json(os.path.join(config.output_directory, "edit_prompt_completion.jsonl"), orient="records", lines=True)
-    edit_preference.to_json(os.path.join(config.output_directory, "edit_preference.jsonl"), orient="records", lines=True)
+    # Handle c_dist datasets separately
+    for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
+        df = pd.DataFrame(all_dfs["c_dist"][split])
+        df.to_json(os.path.join(config.output_directory, f"c_dist_{split}.jsonl"), orient="records", lines=True)
     
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=str, required=True, help="Path to config YAML file")
+    args = parser.parse_args()
     
+    with open(args.config, "r") as f:
+        config_dict = yaml.safe_load(f)
     
-    
-    
+    config = Config(**config_dict)
+    main(config)

@@ -37,7 +37,9 @@ conda install pytorch torchvision torchaudio pytorch-cuda=12.1 -c pytorch -c nvi
 # pip install nvidia-ml-py==12.560.30
 
 # Install Hugging Face and basic AI research libraries
-pip install transformers datasets tokenizers accelerate
+pip install vllm
+pip install "transformers<4.54.0"
+pip install datasets tokenizers accelerate wandb trl
 pip install scikit-learn pandas matplotlib jupyter jupyterlab
 pip install ipykernel
 pip install evaluate sentencepiece sacremoses
@@ -48,6 +50,7 @@ python -m spacy download en_core_web_sm
 pip install wandb mlflow
 pip install tqdm requests pillow ipywidgets zstandard
 pip install editdistance datasets pytest joblib vllm gpustat
+
 
 # Fix NVML symlink (add this at the end)
 # sudo rm -f /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1

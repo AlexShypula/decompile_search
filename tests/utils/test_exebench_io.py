@@ -8,11 +8,19 @@ using pre-defined test data rather than live dataset access.
 import pytest
 import copy
 import json
+import multiprocessing
 from src.utils.exebench import ExebenchEvaluator
 
 # Global macro for test indices
 # TEST_DATA_INDICES = [0, 1, 2, 3, 4]  # Change this list to run specific indices, e.g., [1] or [0, 2]
-TEST_DATA_INDICES = [2] 
+TEST_DATA_INDICES = [2]
+
+# Multiprocessing test parameters
+MAX_WORKERS_VALUES = [
+    None,  # Sequential (default)
+    1,     # Explicitly sequential
+    4,     # Small parallel
+] 
 
 class TestExebenchEvaluatorIO:
     """Test execution I/O functionality of ExebenchEvaluator."""
@@ -290,6 +298,91 @@ class TestExebenchEvaluatorIO:
         assert percentage == 100.0, "Percentage should be 100%"
         assert comparison_data["correct"] > 0, "Should have correct comparisons"
         assert comparison_data["incorrect"] == 0, "Should have no incorrect comparisons"
+
+    @pytest.mark.parametrize("max_workers", MAX_WORKERS_VALUES)
+    @pytest.mark.parametrize("data_index", TEST_DATA_INDICES)
+    def test_evaluate_method_with_multiprocessing(self, test_data, data_index, max_workers):
+        """Test the evaluate method with different max_workers values."""
+        data_dict = copy.deepcopy(test_data[data_index])
+        evaluator = ExebenchEvaluator(data_dict)
+        
+        # Test evaluation using the reference function (should be perfect match)
+        eval_result = evaluator.evaluate(
+            decompiled_func=data_dict["func_def"],
+            reference_output=data_dict["reference_output"],
+            data_type="synthetic",
+            max_workers=max_workers
+        )
+        
+        assert eval_result["io_correct"] is True, f"Reference function should be IO correct (max_workers={max_workers})"
+        assert eval_result["io_percentage"] == 100.0, f"Reference function should be 100% correct (max_workers={max_workers})"
+        assert "c_dist" in eval_result, f"Should include C code distance (max_workers={max_workers})"
+        assert "asm_dist" in eval_result, f"Should include assembly distance (max_workers={max_workers})"
+        assert eval_result["c_dist"] == 0.0, f"C distance should be 0 for identical code (max_workers={max_workers})"
+        
+        print(f"\nData {data_index} eval result (max_workers={max_workers}): {eval_result}")
+
+    @pytest.mark.parametrize("max_workers", MAX_WORKERS_VALUES)
+    def test_get_reference_outputs_multiprocessing(self, test_data, max_workers):
+        """Test get_reference_outputs with different max_workers values."""
+        data_dict = copy.deepcopy(test_data[0])
+        evaluator = ExebenchEvaluator(data_dict)
+        
+        # Get reference outputs
+        reference_output = evaluator.get_reference_outputs(
+            data_type="synthetic",
+            max_workers=max_workers
+        )
+        
+        # Should have synthetic outputs
+        assert "synthetic" in reference_output, f"Should have synthetic outputs (max_workers={max_workers})"
+        assert len(reference_output["synthetic"]) > 0, f"Should have test cases (max_workers={max_workers})"
+        assert reference_output["compilation_failed"] is False, f"Reference compilation should succeed (max_workers={max_workers})"
+
+    @pytest.mark.parametrize("max_workers", MAX_WORKERS_VALUES)
+    def test_get_decompiled_outputs_multiprocessing(self, test_data, max_workers):
+        """Test get_decompiled_outputs with different max_workers values."""
+        data_dict = copy.deepcopy(test_data[0])
+        evaluator = ExebenchEvaluator(data_dict)
+        
+        # Use reference function as decompiled function
+        decompiled_output = evaluator.get_decompiled_outputs(
+            decompiled_func=data_dict["func_def"],
+            data_type="synthetic",
+            max_workers=max_workers
+        )
+        
+        # Should have synthetic outputs
+        assert "synthetic" in decompiled_output, f"Should have synthetic outputs (max_workers={max_workers})"
+        assert len(decompiled_output["synthetic"]) > 0, f"Should have test cases (max_workers={max_workers})"
+        assert decompiled_output["compilation_failed"] is False, f"Decompiled compilation should succeed (max_workers={max_workers})"
+
+    def test_multiprocessing_consistency(self, test_data):
+        """Test that multiprocessing produces consistent results with sequential execution."""
+        data_dict = copy.deepcopy(test_data[0])
+        evaluator = ExebenchEvaluator(data_dict)
+        
+        # Get sequential results
+        sequential_result = evaluator.get_reference_outputs(
+            data_type="synthetic",
+            max_workers=None
+        )
+        
+        # Get parallel results
+        parallel_result = evaluator.get_reference_outputs(
+            data_type="synthetic",
+            max_workers=2
+        )
+        
+        # Results should be identical (ignoring timing metadata)
+        if "synthetic" in sequential_result and "synthetic" in parallel_result:
+            assert sequential_result["synthetic"] == parallel_result["synthetic"], \
+                "Sequential and parallel results should be identical"
+        
+        assert sequential_result["compilation_failed"] == parallel_result["compilation_failed"], \
+            "Compilation status should be identical"
+        assert sequential_result["run_failed"] == parallel_result["run_failed"], \
+            "Run status should be identical"
 
     def test_compare_outputs_modified_data(self, test_data):
         """Test compare_outputs method with modified output data."""

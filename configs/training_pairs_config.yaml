@@ -2,16 +2,21 @@
 # This config supports multiple input files for creating training pairs from evaluation results
 
 # Input files - can be a single file or list of files
-input_jsonl:
-  - "eval_results_model_a.jsonl"
-  - "eval_results_model_b.jsonl"
-  - "eval_results_model_c.jsonl"
+input_jsonl: "/workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O0_reeval/evaluated_results/filtered_results.jsonl"
 
-# Alternative: single file format
-# input_jsonl: "eval_results.jsonl"
+# Optimization level for the input file
+optimization_level: "O0"
+
+# Alternative: list format
+# input_jsonl:
+#   - "eval_results_model_a.jsonl"
+#   - "eval_results_model_b.jsonl"
+# optimization_level:
+#   - "O0"
+#   - "O2"
 
 # Output directory where all HF-formatted datasets will be written
-output_directory: "training_pairs_out"
+output_directory: "/workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O0_reeval/training_pairs_out"
 
 # Column names in your JSONL files
 input_column: "decompile.source"        # Column containing the input text (e.g., decompiled source)
