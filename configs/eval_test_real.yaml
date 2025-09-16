@@ -1,5 +1,5 @@
-input_jsonl: "/workspaces/decompile_search/data/exebench_mining/test_real/results_asm_compile_successful.jsonl"
-output_dir: "/workspaces/decompile_search/data/exebench_mining/test_real/reeval_results"
+input_jsonl: "/workspaces/decompile_search/data/exebench_mining/test_real/results_asm_compile_caching_no_strip_successful_repaired.jsonl"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/test_real/reeval_results_caching_no_strip"
 generations_column: "func_def"
 data_type: "real"
 compiler_flags: "-O0 -fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
@@ -7,5 +7,5 @@ limit: null
 start_from: 0
 debug: false
 shuffle: false
-n_jobs: 70
+n_jobs: 40
 save_filtered_results: true

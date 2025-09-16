@@ -1,0 +1,79 @@
+# Basic SFT (Supervised Fine-Tuning) Configuration
+# This config provides sensible defaults for most SFT training scenarios
+
+# =============================================================================
+# DATASET CONFIGURATION
+# =============================================================================
+input_jsonl: "/workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O0_reeval/training_pairs_out/edit_asm_prompt_completion.jsonl"  # Path to your training data
+output_directory: "/workspaces/decompile_search/data/models/train_real_simple_io/edit_with_asm_O0_llama3B"    # Where to save the trained model
+
+# Dataset column names (adjust to match your data format)
+prompt_column: "prompt"        # Column containing the input prompts
+completion_column: "completion" # Column containing the target completions
+
+# =============================================================================
+# MODEL CONFIGURATION  
+# =============================================================================
+model_name_or_path: "meta-llama/Llama-3.2-3B-Instruct"  # Base model to fine-tune
+torch_dtype: "bfloat16"        # Use bfloat16 for better stability than float16
+# device_map: "auto"             # Automatically distribute model across GPUs
+trust_remote_code: true        # Allow custom model code
+
+# CUDA configuration (optional - specify which GPUs to use)
+cuda_visible_devices: "0,1,2,3,4,5,6,7"    # null = use all GPUs, or specify like "0,1"
+
+# =============================================================================
+# DATASET PARAMETERS
+# =============================================================================
+max_input_length: 2048         # Max tokens for input prompts
+max_output_length: 1024         # Max tokens for completions
+max_seq_length: 4096          # Max total sequence length (prompt + completion)
+
+# =============================================================================
+# TRAINING PARAMETERS
+# =============================================================================
+num_train_epochs: 5            # Number of training epochs
+per_device_train_batch_size: 3 # Batch size per GPU (reduced for 3B model)
+gradient_accumulation_steps: 2 # Accumulate gradients over N steps (increased to maintain effective batch size)
+learning_rate: 2.0e-5         # Learning rate (2e-5 is a good default for LLMs)
+warmup_steps: 250             # Number of warmup steps
+
+# =============================================================================
+# OPTIMIZATION SETTINGS
+# =============================================================================
+fp16: false                   # Use float16 precision (set to true if bfloat16 not supported)
+bf16: true                    # Use bfloat16 precision (recommended)
+gradient_checkpointing: true  # Save memory by recomputing gradients
+group_by_length: true        # Group samples by length for efficiency
+
+# =============================================================================
+# VALIDATION/EVALUATION
+# =============================================================================
+val_size: 1000                # Use 1000 examples of data for validation
+do_eval: true                 # Enable evaluation during training
+eval_steps: 500               # Evaluate every 500 training steps
+
+# =============================================================================
+# LOGGING AND SAVING
+# =============================================================================
+logging_steps: 10             # Log metrics every 10 steps
+save_steps: 500               # Save checkpoint every 500 steps
+save_total_limit: 2           # Keep only 2 most recent checkpoints
+load_best_model_at_end: true  # Load best checkpoint at end of training
+metric_for_best_model: "eval_loss"  # Use validation loss to select best model
+greater_is_better: false      # Lower loss is better
+
+# =============================================================================
+# EXPERIMENT TRACKING (Optional)
+# =============================================================================
+report_to: "wandb"             # Options: "none", "wandb", "tensorboard"
+# Uncomment below if using wandb:
+wandb_project: "decompile-search"
+wandb_run_name: "edit-with-asm-train-real-simple-io-O0-llama3B"
+wandb_tags: ["sft", "llama", "edit-with-asm", "train-real-simple-io", "O0", "llama3B"]
+
+# =============================================================================
+# MISC SETTINGS
+# =============================================================================
+seed: 42                      # Random seed for reproducibility
+dataloader_pin_memory: false  # Pin memory for data loading (can help with speed)

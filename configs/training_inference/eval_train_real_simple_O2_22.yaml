@@ -1,0 +1,11 @@
+input_jsonl: "/workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O2_reeval/results.jsonl"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O2_reeval/evaluated_results"
+generations_column: "generations"
+data_type: "real"
+compiler_flags: "-O2 -fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
+limit: null
+start_from: 0
+debug: false
+shuffle: false
+n_jobs: 60
+save_filtered_results: true 

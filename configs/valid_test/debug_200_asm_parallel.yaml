@@ -1,0 +1,78 @@
+# Debug Search Configuration
+# Minimal config for testing with the specific input file you mentioned
+
+# Input/Output
+input_file: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/detailed_results.jsonl"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/debug_search_results_200_3b_edit_w_asm_v2"
+
+# Model paths
+# edit_model_path: "/workspaces/decompile_search/data/models/train_real_simple_io/edit_with_ghidra_O0_llama1B/checkpoint-18380"
+edit_model_path: "/workspaces/decompile_search/data/models/train_real_simple_io/edit_with_asm_O0_llama3B/checkpoint-15500"
+decompile_model_name: null                         # Not needed since decompile=false
+
+# Column names in the input data
+decompilation_input_column: "decompile_-O0.source"  # Not used since decompile=false
+ghidra_input_column: "decompile_-O0.source"         # Ghidra decompiled source for context
+edit_input_column: "generations"                   # Initial generations to edit
+results_column_name: "results"                     # Pre-computed evaluation results
+reference_asm_column: "disassembly_-O0"
+
+
+
+# Search strategy
+decompile: false                                   # Using pre-computed results
+early_stop_strategy: "io_correct"                  # Stop when I/O is correct
+skip_execution: false                              # Keep execution for full evaluation
+
+# Compiler settings
+opt_level: "-O0"
+compiler_flags: "-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
+data_type: "real"
+
+# Search parameters - MINIMAL FOR DEBUGGING
+search_depth: 4                                     # Only 3 iterations for debugging
+search_breadth: 12                                  # Only 4 candidates per iterati
+search_beam_width: 3                               # Keep top 2 candidates
+
+# Performance settings - REDUCED FOR DEBUGGING
+parallel_exebench_workers: 10                       # Fewer workers for easier debugging
+parallel_row_processing_workers: 10                 # Single worker for debugging
+
+# VLLM settings
+tensor_parallel_size: 1
+max_model_len: 4096
+gpu_memory_utilization: 0.9                        # Lower memory usage for debugging
+trust_remote_code: true
+
+# LLM generation parameters (for editing)
+edit_temperature: 0.7
+edit_top_p: 0.9
+edit_top_k: -1
+edit_num_samples: 1
+edit_max_tokens: 3072
+edit_stop_sequences: ['#', '\n\n\n']
+
+# Debugging settings - ENABLED
+debug: true                                        # Enable debug logging
+# limit: 200                                         # Process only 1 sample for debugging
+limit: 200                                         # Process only 1 sample for debugging
+start_from: 0                                      # Start from first sample
+shuffle: true
+seed: 42
+devices: "7"                                       # Use only first GPU
+
+# Reward function weights (must sum to 1.0)
+compilation_weight: 0.25                           # Weight for compilation success
+asm_weight: 0.25                                   # Weight for assembly similarity
+learned_c_weight: 0.00                             # Weight for learned C similarity (not implemented)
+io_percentage_weight: 0.25                         # Weight for I/O correctness percentage
+io_correct_weight: 0.25                            # Weight for perfect I/O match
+c_weight: 0.00                                     # Weight for C code similarity (validation only)
+logspace: false                                     # Use log space for reward calculation
+
+# Prompt formatting
+edit_prompt_format: "edit_asm"             # Use Asm + Ghidra context for better editing
+
+# Advanced options
+use_real_c_dist: false                             # Don't use ground truth C distance
+save_cache: false                                   # Save cache for debugging inspection

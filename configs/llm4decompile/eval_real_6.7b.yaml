@@ -1,5 +1,5 @@
-input_jsonl: "/workspaces/decompile_search/data/exebench_mining/test_real/reeval_results/inference_6.7b/results.jsonl"
-output_dir: "/workspaces/decompile_search/data/exebench_mining/test_real/reeval_results/inference_6.7b_eval"
+input_jsonl: "/workspaces/decompile_search/data/exebench_mining/test_real/reeval_results/inference_6.7b_n32/results.jsonl"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/test_real/reeval_results/inference_6.7b_n32_eval"
 generations_column: "generations"
 data_type: "real"
 compiler_flags: "-O0 -fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"

@@ -3,7 +3,7 @@ output_dir: "/workspaces/decompile_search/data/exebench_mining/test_real/eval_de
 generations_column: "func_def"
 data_type: "real"
 compiler_flags: "-O0 -fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
-limit: 60
+limit: 200
 start_from: 0
 debug: true
 shuffle: true
