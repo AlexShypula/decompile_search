@@ -321,6 +321,7 @@ class StorageCache:
 #         return file_dest
 
         logger.debug(f"Cached file to {file_dest}")
+        return file_dest
         
     def get_file(self, is_synthetic, test_case_idx, flags = None, func_def = None, suffix = ".o"): 
         logger.debug(f"Getting file for {self.exebench_row_path}")
