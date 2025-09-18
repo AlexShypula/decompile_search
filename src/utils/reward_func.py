@@ -24,8 +24,8 @@ def reward_func(result_dict: dict,
     if not isinstance(result_dict, dict):
         raise ValueError("result_dict must be a dictionary")
     
-    if not all(key in result_dict for key in ["error_type", "compilation_failed", "run_failed", "io_correct", "io_percentage", "asm_dist", "c_dist"]):
-        raise ValueError("result_dict must contain the following keys: error_type, compilation_failed, run_failed, io_correct, io_percentage, asm_dist, c_dist")
+    if not all(key in result_dict for key in ["compilation_failed", "run_failed", "io_correct", "io_percentage", "asm_dist", "c_dist"]):
+        raise ValueError(f"result_dict must contain the following keys: compilation_failed, run_failed, io_correct, io_percentage, asm_dist, c_dist, but got {result_dict.keys()}")
      
     # extra logic in case (e.g. non-exectuable stripped functions which cannot be linked and executed)
     asm_reward = 1 - result_dict["asm_dist"] if asm_weight > 0 else 0
@@ -44,6 +44,8 @@ def reward_func(result_dict: dict,
         asm_weight * asm_reward +
         c_weight * c_reward
     )
+    
+    un_normalized_reward = max(un_normalized_reward, 1e-10)
     
     reward = math.log(un_normalized_reward) if logspace else un_normalized_reward
     

@@ -12,13 +12,13 @@
 
 
 # Ghidra edit training
-accelerate launch --num_processes=6 --mixed_precision bf16 src/training/trainer.py --mode sft --config configs/training/edit_with_ghidra_train_real_simple_io_O0_22b_llama8B.yaml
+accelerate launch --num_processes=6 --mixed_precision bf16 src/training/trainer.py --mode sft --config configs/training/edit_with_ghidra_train_real_simple_io_O0_22b_llama8B.yaml --resume_from_checkpoint True
 
 # ASM edit training  
-accelerate launch --num_processes=6 --mixed_precision bf16 src/training/trainer.py --mode sft --config configs/training/edit_with_asm_train_real_simple_io_O0_22b_llama8B.yaml
+accelerate launch --num_processes=6 --mixed_precision bf16 src/training/trainer.py --mode sft --config configs/training/edit_with_asm_train_real_simple_io_O0_22b_llama8B.yaml --resume_from_checkpoint True
 
 # Basic edit training
-accelerate launch --num_processes=6 --mixed_precision bf16 src/training/trainer.py --mode sft --config configs/training/edit_basic_train_real_simple_io_O0_22b_llama8B.yaml
+accelerate launch --num_processes=6 --mixed_precision bf16 src/training/trainer.py --mode sft --config configs/training/edit_basic_train_real_simple_io_O0_22b_llama8B.yaml --resume_from_checkpoint True
 
 # accelerate launch --config_file configs/training/fsdp_cp.yaml src/training/trainer.py --mode sft --config configs/training/edit_basic_train_real_simple_io_O0_22b_llama8B.yaml
 
