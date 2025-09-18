@@ -1,77 +1,105 @@
 # Use a specific version of the Hugging Face Transformers PyTorch GPU image
 # This ensures stability and reproducibility
-FROM huggingface/transformers-pytorch-gpu@sha256:8b2a367f318ab9ae2ba40c32f5f3f703fe20a0714085becfbf0ccec837d73aaf
+# FROM huggingface/transformers-pytorch-gpu@sha256:8b2a367f318ab9ae2ba40c32f5f3f703fe20a0714085becfbf0ccec837d73aaf
+FROM ghcr.io/huggingface/text-generation-inference:sha-5e747f4
 
 # Set working directory
-WORKDIR /workspace
+WORKDIR /workspaces/decompile_search
 
 # Cache stuff
 RUN rm -f /etc/apt/apt.conf.d/docker-clean
 
-# Install system dependencies including build tools and development packages
+# Install system dependencies including build tools, development packages, and basic utilities
 RUN --mount=type=cache,target=/var/cache/apt \
     apt-get update && apt-get install -y --no-install-recommends \
+    # Build tools and development
     build-essential \
     gcc \
     g++ \
     gdb \
     cmake \
     make \
+    pkg-config \
+    clang-format \
+    # Version control and network tools
     git \
     git-lfs \
     curl \
     wget \
-    unzip \
     ca-certificates \
-    pkg-config \
     software-properties-common \
-    python3 \
+    # Archive and compression tools
+    unzip \
+    zip \
+    tar \
+    gzip \
+    bzip2 \
+    xz-utils \
+    # Basic Linux utilities
+    file \
+    tree \
+    htop \
+    less \
+    gawk \
+    mlocate \
+    man-db \
+    manpages \
+    vim \
+    nano \
+    # System utilities
+    procps \
+    psmisc \
+    lsof \
+    strace \
+    # Terminal and shell utilities
+    tmux \
+    screen \
+    bash-completion \
+    # Development libraries
     libncurses5-dev \
     libncursesw5-dev \
     libreadline-dev \
-    python3-pip \
-    python3-dev \
-    clang-format \
-    nano \
-    jq \
     libxtst6 \
-    tmux \
+    # JSON processing
+    jq \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Create symlinks for python and pip to ensure they're in PATH
-RUN ln -sf /usr/bin/python3 /usr/bin/python && \
-    ln -sf /usr/bin/pip3 /usr/bin/pip
 
-# Download and install Amazon Corretto 21 JDK
-RUN --mount=type=cache,target=/var/cache/wget \
-    wget -c -O /var/cache/wget/amazon-corretto-21.deb https://corretto.aws/downloads/latest/amazon-corretto-21-x64-linux-jdk.deb && \
+# python3-pip \
+
+# Create symlinks for python and pip to ensure they're in PATH
+# RUN ln -sf /usr/bin/python3 /usr/bin/python && \
+#     ln -sf /usr/bin/pip3 /usr/bin/pip
+
+# Install Eclipse Temurin JDK 21 (recommended by NSA for Ghidra)
+RUN apt-get update && \
+    apt-get install -y wget apt-transport-https gpg && \
+    # Download and add Eclipse Adoptium GPG key
+    wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor | tee /etc/apt/trusted.gpg.d/adoptium.gpg > /dev/null && \
+    # Configure Eclipse Adoptium apt repository
+    echo "deb https://packages.adoptium.net/artifactory/deb $(awk -F= '/^VERSION_CODENAME/{print$2}' /etc/os-release) main" | tee /etc/apt/sources.list.d/adoptium.list && \
+    # Update package list and install Temurin JDK 21
     apt-get update && \
-    apt-get install -y /var/cache/wget/amazon-corretto-21.deb && \
+    apt-get install -y temurin-21-jdk && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-# Install any additional Python dependencies you might need
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install \
-    black \
-    jupyter \
-    matplotlib \
-    hjson \
-    pandas \
-    scikit-learn \
-    seaborn \
-    tqdm \
-    ghidrecomp \
-    editdistance \
-    dotenv \
-    hf_xet \
-    zstandard
+# # Install any additional Python dependencies you might need
+# RUN --mount=type=cache,target=/root/.cache/pip \
+#     pip install \
+#     # Core development tools - essential for container functionality
+#     black \
+#     jupyter \
+#     ipykernel \
+#     ipywidgets \
+#     # Project-specific tool for decompilation research
+#     ghidrecomp
 
 # Set environment variables if needed
-ENV PYTHONPATH=/workspace:${PYTHONPATH}
-# Set JAVA_HOME environment variable for Amazon Corretto
-ENV JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto
+# ENV PYTHONPATH=/workspace:${PYTHONPATH}
+# Set JAVA_HOME environment variable for Temurin JDK 21
+# ENV JAVA_HOME=/usr/lib/jvm/temurin-21-jdk-amd64
 
 # Download and install Ghidra 11.3.2
 RUN --mount=type=cache,target=/var/cache/wget \
