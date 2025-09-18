@@ -577,13 +577,9 @@ def main():
     if args.resume and os.path.exists(jsonl_file):
         logger.info(f"Resuming from existing results file: {jsonl_file}")
         with open(jsonl_file, "r") as fin:
-            for line in fin:
-                if not line.strip():
-                    continue
-                result = json.loads(line)
-        # then we use "path" key to filter out the data_to_process
-        data_to_process = [row for row in data_to_process if row[0]["path"] not in result]
-        logger.info(f"Filtered out {len(result)} items from {jsonl_file}")
+            row_indices = set(ri for line in fin if (ri := json.loads(line).get('row_index')) is not None)
+        data_to_process = [row for row in data_to_process if row[1] not in row_indices]
+        logger.info(f"Filtered out {len(row_indices)} items from {jsonl_file}")
         logger.info(f"Remaining items to process: {len(data_to_process)}")
     
     # Remove any previous results file if not resuming
