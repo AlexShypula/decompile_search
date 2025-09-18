@@ -1,10 +1,12 @@
 #!/bin/bash
 
+set -ex
+
 # Shared configuration
 PREFIX=results_asm_compile_caching_no_strip
 DECOMPILE_OPT_FLAGS="-O0,-O2"
-STRIP_DECOMPILE_OPT_FLAGS=""
-GET_REFERENCE_OUTPUTS=True
+STRIP_DECOMPILE_OPT_FLAGS="-O0,-O2"
+GET_REFERENCE_OUTPUTS=False
 NUM_PROC=40
 N=-1
 
