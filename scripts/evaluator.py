@@ -78,6 +78,7 @@ class EvalConfig:
     shuffle: bool = False
     save_filtered_results: bool = False
     save_cache: bool = False
+    store_decompiled_output: bool = False
     
 def process_row(row, args: EvalConfig):
     reference_output = row.get("reference_output")
@@ -129,7 +130,8 @@ def process_row(row, args: EvalConfig):
             idx_result["generated_func"] = eval_result.get("decompiled_func")
             idx_result["compilation_errors"] = eval_result.get("compilation_errors")
             idx_result["runtime_errors"] = eval_result.get("runtime_errors")
-            idx_result["decompiled_output"] = eval_result.get("decompiled_output")
+            if args.store_decompiled_output:
+                idx_result["decompiled_output"] = eval_result.get("decompiled_output")
             ## Let's not include the output to save space, but we could always modify if desired for feedback
             # idx_result["reference_output"] = eval_result.get("reference_output")
             # idx_result["decompiled_output"] = eval_result.get("decompiled_output")
