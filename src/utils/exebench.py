@@ -2355,6 +2355,7 @@ class ExebenchEvaluator:
             "decompiled_func": decompiled_func,
             "compilation_errors": decompiled_output["compilation_errors"],
             "runtime_errors": decompiled_output["runtime_errors"],
+            "decompiled_output": decompiled_output,
             ## Let's not include the output to save space, but we could always modify if desired for feedback 
             # "reference_output": reference_output,
             # "decompiled_output": decompiled_output,
