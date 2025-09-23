@@ -97,7 +97,8 @@ class TestVLLMSamplerDataset:
             max_tokens=256,
             stop_sequences=['\n\n'],
             port=8001,
-            startup_timeout=240  # Reduced timeout for basic model
+            startup_timeout=240,  # Reduced timeout for basic model
+            visible_devices=VISIBLE_DEVICES[1],
         )
         yield sampler
         try:
