@@ -35,7 +35,7 @@ class BaseTrainingConfig:
     # Dataset paths
     input_jsonl: Union[str, List[str]]
     output_directory: str
-    validation_jsonl: Optional[str] = None  # Path to separate validation file
+    validation_jsonl: Optional[Union[str, List[str]]] = None  # Path(s) to separate validation file(s)
     
     # Dataset params 
     max_input_length: int = 3072
@@ -278,12 +278,19 @@ class BaseTrainerWrapper(ABC):
         return load_dataset("json", data_files=data_files, split="train")
     
     def _load_validation_dataset(self):
-        """Load validation dataset from separate JSONL file"""
+        """Load validation dataset from separate JSONL file(s)"""
         if self.config.validation_jsonl is None:
             return None
-            
-        if not os.path.exists(self.config.validation_jsonl):
-            logger.warning(f"Validation file not found: {self.config.validation_jsonl}")
+        
+        # Handle both single file and list of files
+        validation_files = self.config.validation_jsonl
+        if isinstance(validation_files, str):
+            validation_files = [validation_files]
+        
+        # Check if files exist
+        missing_files = [f for f in validation_files if not os.path.exists(f)]
+        if missing_files:
+            logger.warning(f"Validation files not found: {missing_files}")
             return None
             
         logger.info(f"Loading validation dataset: {self.config.validation_jsonl}")

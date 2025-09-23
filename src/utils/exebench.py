@@ -2387,7 +2387,11 @@ class ExebenchEvaluator:
         
         decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}", max_workers=max_workers, verbose=verbose)
         if not decompiled_output["compilation_failed"]:
-            decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
+            try: 
+                decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
+            except Exception as e:
+                logger.warning(f"Failed to get disassembly for decompiled function: {e}")
+                decompiled_asm = ""
         else:
             decompiled_asm = ""
         

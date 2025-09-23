@@ -19,8 +19,8 @@ eval "$(~/miniconda/bin/conda shell.bash hook)"
 conda init bash
 source ~/.bashrc
 
-# Create Python 3.10 environment
-conda create -n ai_research python=3.10 -y
+# Create Python 3.11 environment (matches text-generation-launcher requirements)
+conda create -n ai_research python=3.11 -y
 
 # Install compiler toolchain FIRST (prevents vLLM compilation errors)
 conda install gcc_linux-64 gxx_linux-64 -c conda-forge -y
@@ -38,7 +38,8 @@ conda install pytorch torchvision torchaudio pytorch-cuda=12.1 -c pytorch -c nvi
 
 # Install Hugging Face and basic AI research libraries
 pip install vllm
-pip install "transformers<4.54.0"
+# pip install "transformers<4.54.0"
+pip install transformers
 pip install datasets tokenizers accelerate wandb trl
 pip install scikit-learn pandas matplotlib jupyter jupyterlab
 pip install ipykernel
@@ -57,3 +58,63 @@ pip install editdistance datasets pytest joblib vllm gpustat
 # sudo ln -s libnvidia-ml.so.560.35.05 /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1
 
 python -m ipykernel install --user --name=ai_research --display-name="Python (ai_research)"
+
+# Install packages available via conda (from conda-forge for better availability)
+conda install -c nvidia cuda-toolkit 
+conda install -y -c conda-forge \
+    black \
+    jupyter \
+    ipykernel \
+    ipywidgets \
+    pandas \
+    matplotlib \
+    seaborn \
+    scikit-learn \
+    scipy \
+    nltk \
+    spacy \
+    pillow \
+    tqdm \
+    requests \
+    hjson \
+    pyyaml \
+    python-dotenv \
+    editdistance \
+    zstandard \
+    lz4 \
+    msgpack \
+    pytest \
+    aiohttp \
+    sqlalchemy \
+    fastapi \
+    uvicorn
+
+# Install pip-only packages (ML/AI packages mostly only available via pip)
+pip install opencv-python librosa soundfile
+pip install sentencepiece sacremoses
+# Note: transformers, accelerate, datasets, tokenizers, wandb already installed above
+pip install vllm flash-attn bitsandbytes peft trl optimum einops
+pip install mlflow  # wandb already installed above
+pip install auto-gptq 
+pip install gpustat
+
+# RUN --mount=type=cache,target=/root/.cache/pip \
+#     pip install \
+#     # Core development tools - essential for container functionality
+#     black \
+#     jupyter \
+#     ipykernel \
+#     ipywidgets \
+#     # Project-specific tool for decompilation research
+#     ghidrecomp
+pip install ghidrecomp 
+pip install ipykernel ipywidgets black jupyter
+pip install numpy == 2.2.0
+
+# Install packages that were removed from Dockerfile
+pip install hf_xet  # Hugging Face XET (try pip first)
+pip install ghidrecomp
+pip install flash-attn
+
+
+# deepspeed already installed above (line 47) but may fail due to CUDA issues 

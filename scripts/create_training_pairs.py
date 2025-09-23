@@ -1,5 +1,5 @@
 from src.utils.reward_func import reward_func
-from src.utils.prompt import edit_create_prompt, decomp_create_prompt, c_dist_prompt, clean_decompiled_source
+from src.utils.prompt import edit_create_prompt, decomp_create_prompt, c_dist_prompt, clean_decompiled_source, asm_diff_prompt
 from src.utils.exebench import extract_compilation_error
 from dataclasses import dataclass, field
 from typing import List, Union, Optional
@@ -210,6 +210,32 @@ def generate_c_dist_prompt_variants(
             opt_level=opt_level, 
         )
     }
+    
+def generate_asm_diff_prompt_variants(
+    reference_asm, 
+    decompiled_asm, 
+    ghidra_input, 
+    decompiled_input, 
+):
+    return {
+        "raw_asm": asm_diff_prompt(
+            reference_asm=reference_asm, 
+            decompiled_asm=decompiled_asm, 
+            use_diff=False, 
+        ), 
+        "asm_diff": asm_diff_prompt(
+            reference_asm=reference_asm, 
+            decompiled_asm=decompiled_asm, 
+            use_diff=True,
+        ),
+        "asm_diff_with_ghidra": asm_diff_prompt(
+            reference_asm=reference_asm, 
+            decompiled_asm=decompiled_asm, 
+            ghidra_input=ghidra_input, 
+            decompiled_input=decompiled_input, 
+            use_diff=True,
+        )
+    }
 
 def process_row(row: dict, config: Config) -> dict:
     """Process a single row of the input data"""
@@ -244,6 +270,13 @@ def process_row(row: dict, config: Config) -> dict:
         "ghidra_and_decompiled": [],
         "ghidra_and_decompiled_asm_diff": [],
     }
+    
+    asm_diff_output_dict = {
+        "raw_asm": [],
+        "asm_diff": [],
+        "asm_diff_with_ghidra": [],
+    }
+    
     
     
     
@@ -291,9 +324,12 @@ def process_row(row: dict, config: Config) -> dict:
             "reward": reward,
             "reference_func_asm": result_i.get("reference_func_asm"),
             "generated_func_asm": result_i.get("generated_func_asm"),
+            "asm_dist": result_i.get("asm_dist"),
+            "compilation_failed": result_i.get("compilation_failed"),
             # "decompiled_func": result_i.get("decompiled_func"),
             "compilation_errors": extract_compilation_error(result_i.get("compilation_errors")),
             "runtime_errors": result_i.get("runtime_errors"),
+            "io_percentage": result_i.get("io_percentage"),
             "io_correct": result_i.get("io_correct"),
             "c_dist": result_i.get("c_dist", 1.0),
         })
@@ -437,6 +473,22 @@ def process_row(row: dict, config: Config) -> dict:
                 "text": prompt, 
                 "target": shuffled_generation_rewards[i]["c_dist"]
             })
+            
+        if (shuffled_generation_rewards[i]["asm_dist"] != 0.0 and 
+            shuffled_generation_rewards[i]["generated_func_asm"] is not None and 
+            shuffled_generation_rewards[i]["generated_func_asm"] != ""): 
+            
+            asm_diff_variants = generate_asm_diff_prompt_variants(
+                reference_asm=shuffled_generation_rewards[i]["reference_func_asm"], 
+                decompiled_asm=shuffled_generation_rewards[i]["generated_func_asm"], 
+                ghidra_input=input_data, 
+                decompiled_input=shuffled_generation_rewards[i]["generation"], 
+            )
+            for prompt_name, prompt in asm_diff_variants.items():
+                asm_diff_output_dict[prompt_name].append({
+                    "text": prompt,
+                    "target": shuffled_generation_rewards[i]["io_percentage"]
+                })
 
     
     ## Preference 
@@ -523,7 +575,7 @@ def process_row(row: dict, config: Config) -> dict:
             })
     
     
-    return prompt_only_output_dict, prompt_completion_output_dict, preference_output_dict, c_dist_output_dict
+    return prompt_only_output_dict, prompt_completion_output_dict, preference_output_dict, c_dist_output_dict, asm_diff_output_dict
 
 
 def main(config: Config):
@@ -548,7 +600,7 @@ def main(config: Config):
     input_df = input_df[input_df[config.results_column] != {}]
     
     all_dfs = {}
-    for k in ["prompt_only", "prompt_completion", "preference"]:
+    for k in ["prompt_only", "prompt_completion", "preference"]: 
         all_dfs[k] = {}
         for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]:
             all_dfs[k][split] = []
@@ -557,17 +609,27 @@ def main(config: Config):
     for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
         all_dfs["c_dist"][split] = []
     
+    all_dfs["asm_diff"] = {}
+    for split in ["raw_asm", "asm_diff", "asm_diff_with_ghidra"]:
+        all_dfs["asm_diff"][split] = []
+    
     rows = input_df.to_dict(orient="records")
+    if config.start_from:
+        rows = rows[config.start_from:]
+    if config.limit:
+        rows = rows[:config.limit]
     with tqdm_joblib(tqdm(total=len(rows), desc="Processing samples", file=sys.stderr)) as pbar:
         results = Parallel(n_jobs=config.n_jobs, prefer="threads")(delayed(process_row)(row, config) for row in rows)
         
-    for prompt_only_output_dict, prompt_completion_output_dict, preference_output_dict, c_dist_output_dict in results:
+    for prompt_only_output_dict, prompt_completion_output_dict, preference_output_dict, c_dist_output_dict, asm_diff_output_dict in results:
         for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]:
             all_dfs["prompt_only"][split].extend(prompt_only_output_dict[split])
             all_dfs["prompt_completion"][split].extend(prompt_completion_output_dict[split])
             all_dfs["preference"][split].extend(preference_output_dict[split])
         for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
             all_dfs["c_dist"][split].extend(c_dist_output_dict[split])
+        for split in ["raw_asm", "asm_diff", "asm_diff_with_ghidra"]:
+            all_dfs["asm_diff"][split].extend(asm_diff_output_dict[split])
     
                 
     for k in ["prompt_only", "prompt_completion", "preference"]:
@@ -579,6 +641,10 @@ def main(config: Config):
     for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
         df = pd.DataFrame(all_dfs["c_dist"][split])
         df.to_json(os.path.join(config.output_directory, f"c_dist_{split}.jsonl"), orient="records", lines=True)
+        
+    for split in ["raw_asm", "asm_diff", "asm_diff_with_ghidra"]:
+        df = pd.DataFrame(all_dfs["asm_diff"][split])
+        df.to_json(os.path.join(config.output_directory, f"asm_diff_{split}.jsonl"), orient="records", lines=True)
     
 
 if __name__ == "__main__":

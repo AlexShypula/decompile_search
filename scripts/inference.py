@@ -43,6 +43,7 @@ import os
 from src.utils.prompt import clean_decompiled_source, decomp_create_prompt, extract_c_function
 
 from src.models.vllm_sampler import VLLMSampler
+from tqdm import tqdm
 
 
 def setup_logging(debug=False, log_file=None):
@@ -134,12 +135,79 @@ def prepare_batch_inputs(
     return batch_inputs
 
 
+def run_batch_inference_iterative(
+    llm: VLLMSampler,
+    batch_inputs: List[Dict[str, Any]],
+    input_type: str,
+    opt_level: str,
+    stop_sequences: List[str] = None,
+    num_samples: int = None,
+    max_batch_size: int = None,
+) -> List[Dict[str, Any]]:
+    """Run batch inference using vLLM with iterative batching to avoid OOM"""
+    
+    logger = logging.getLogger(__name__)
+    
+    # Create prompts for batch processing
+    prompts = []
+    for batch_input in batch_inputs:
+        prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
+        prompts.append(prompt)
+    
+    logger.info(f"Running batch inference on {len(prompts)} prompts ({len(batch_inputs)} samples)")
+    
+    # Run inference
+    iters = num_samples // max_batch_size
+    batched_outputs_list = []
+    
+    # Run inference in iterations
+    for iter_idx in tqdm(range(iters), desc="Running batch inference"):
+        # Calculate how many samples to generate in this iteration
+        remaining_samples = num_samples - (iter_idx * max_batch_size)
+        current_batch_size = min(max_batch_size, remaining_samples)
+        
+        batched_outputs = llm.sample_batch(prompts, n=current_batch_size)
+        batched_outputs_list.append(batched_outputs)
+    
+    # Process results
+    results = []
+    
+    for prompt_idx, input_dict in enumerate(batch_inputs):
+        generations = []
+        extracted_functions = []
+        final_dict = copy.deepcopy(input_dict)
+        
+        # Collect outputs from all iterations for this prompt
+        for iter_idx in range(iters):
+            prompt_output = batched_outputs_list[iter_idx][prompt_idx]
+            
+            if iter_idx == 0:
+                final_dict["prompt"] = prompt_output.prompt
+
+            # Fix variable name collision: use output_idx instead of i
+            _generations = [prompt_output.outputs[output_idx].text for output_idx in range(len(prompt_output.outputs))]
+            _extracted_functions = [extract_c_function(generation, stop_sequences) for generation in _generations]
+            
+            generations.extend(_generations)
+            extracted_functions.extend(_extracted_functions)
+            
+        final_dict["generations"] = generations
+        final_dict["number_of_generations"] = len(generations)
+        final_dict["extracted_functions"] = extracted_functions
+        final_dict["timestamp"] = datetime.now().isoformat()    
+        results.append(final_dict)
+    
+    return results
+
+
 def run_batch_inference(
     llm: VLLMSampler,
     batch_inputs: List[Dict[str, Any]],
     input_type: str,
     opt_level: str,
     stop_sequences: List[str] = None,
+    num_samples: int = None,
+    max_batch_size: int = None,
 ) -> List[Dict[str, Any]]:
     """Run batch inference using vLLM"""
     
@@ -175,7 +243,6 @@ def run_batch_inference(
     
     return results
 
-
 @dataclass
 class InferenceConfig:
     input_file: str
@@ -197,6 +264,7 @@ class InferenceConfig:
     limit: int = None
     start_from: int = 0
     devices: str = "0,1,2,3,4,5,6,7"
+    max_batch_size: int = None
 
 
 def main():
@@ -262,6 +330,14 @@ start_from: 0
     #     samples = json.load(f)
     
     # load in jsonl 
+    if cfg.max_batch_size is not None:
+        assert cfg.num_samples / cfg.max_batch_size == int(cfg.num_samples / cfg.max_batch_size), f"num_samples {cfg.num_samples} must be divisible by max_batch_size {cfg.max_batch_size}"
+        batch_inference_function = run_batch_inference_iterative
+    else:
+        batch_inference_function = run_batch_inference
+    
+    
+    
     samples = []
     with open(cfg.input_file, 'r') as f:
         for line in f:
@@ -324,11 +400,12 @@ start_from: 0
     # Run batch inference
     logger.info("Starting batch inference...")
     try:
-        results = run_batch_inference(llm, 
+        results = batch_inference_function(llm, 
                                       batch_inputs, 
                                       input_type=input_type,
                                       opt_level=cfg.opt_level,
-                                    #   num_samples=cfg.num_samples, 
+                                      num_samples=cfg.num_samples, 
+                                      max_batch_size=cfg.max_batch_size,
                                       stop_sequences=cfg.stop_sequences)
                                     #   max_tokens=cfg.max_tokens)
         logger.info(f"Successfully completed inference on {len(results)} samples")
