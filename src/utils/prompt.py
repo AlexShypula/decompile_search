@@ -1,4 +1,5 @@
 from typing import Optional, List
+from src.utils.asm_dist import canonicalize_assembly
 import difflib 
 import re
 
@@ -98,6 +99,8 @@ def edit_create_prompt(decompiled_input: str,
         raise ValueError("opt_level and reference_asm are required if decompile_asm is provided")
     
     if decompile_asm: 
+        reference_asm = canonicalize_assembly(reference_asm)
+        decompile_asm = canonicalize_assembly(decompile_asm)
         asm_diff = make_diff(reference_asm, decompile_asm)
     else: 
         asm_diff = None
@@ -146,6 +149,45 @@ def c_dist_prompt(ghidra_input: str,
     prompt = _c_dist_prompt(ghidra_input, decompiled_input, reference_asm, asm_diff, opt_level, compiler_errors)
     
     return prompt
+
+def _asm_diff_prompt(reference_asm: str, 
+                     decompiled_asm: str, 
+                     asm_diff: str, 
+                     ghidra_input: Optional[str] = None, 
+                     decompiled_input: Optional[str] = None, 
+                     use_diff: bool = True) -> str: 
+    prompt = "# This is the reference assembly:\n"
+    prompt += reference_asm.strip() + "\n"
+    if use_diff: 
+        prompt += "# This is the assembly difference:\n"
+        prompt += asm_diff.strip()
+    else: 
+        prompt += "# This is the decompiled assembly:\n"
+        prompt += decompiled_asm.strip() + "\n"
+    if ghidra_input: 
+        assert decompiled_input is not None, "decompiled_input is required if ghidra_input is provided"
+        prompt += "# This is the Ghidra decompiled code:\n"
+        prompt += ghidra_input.strip() + "\n"
+        prompt += "# This is the decompiled code:\n"
+        prompt += decompiled_input.strip() 
+    return prompt
+
+
+def asm_diff_prompt(reference_asm: str, 
+                    decompiled_asm: str, 
+                    ghidra_input: Optional[str] = None, 
+                    decompiled_input: Optional[str] = None, 
+                    use_diff: bool = True) -> str: 
+    reference_asm = canonicalize_assembly(reference_asm)
+    decompiled_asm = canonicalize_assembly(decompiled_asm)
+    if use_diff:
+        asm_diff = make_diff(reference_asm, decompiled_asm)
+    else:
+        asm_diff = None
+    prompt = _asm_diff_prompt(reference_asm, decompiled_asm, asm_diff, ghidra_input, decompiled_input, use_diff)
+    return prompt
+
+
 
 
 

@@ -1,5 +1,5 @@
 from vllm import LLM, SamplingParams
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Union
 from transformers import AutoTokenizer
 import gc
 import torch
@@ -18,12 +18,15 @@ import string
 import subprocess
 from dataclasses import dataclass
 import openai
-
+import httpx
+import logging
 import dotenv
 dotenv.load_dotenv('/workspaces/decompile_search/.dotenv')
 
 assert os.environ.get("HF_TOKEN") is not None, "HF_TOKEN is not set"
 assert os.environ.get("HF_TOKEN") != "", "HF_TOKEN is empty"
+
+logger = logging.getLogger(__name__)
 
 # VLLM_USE_V1=0
 # This may help prevent server errors we've experiences with the V1 server hanging/not processing requests
@@ -64,14 +67,16 @@ class VLLMSampler:
                  top_p: float = 1.0, 
                  temperature: float = 1.0, 
                  stop_sequences: List[str] = None, 
-                 max_tokens: int = 4096):
+                 max_tokens: int = 4096, 
+                 visible_devices: Union[List[int], str] = None, 
+                 timeout: int = 15): 
         self.load_model(model_name, tensor_parallel_size, max_model_len, gpu_memory_utilization, trust_remote_code)
         self.n = n
         self.top_p = top_p
         self.temperature = temperature
         self.stop_sequences = stop_sequences
         self.max_tokens = max_tokens
-        
+        self.timeout = timeout
         self.max_prompt_tokens = max_model_len // 2
         
     def _token_len(self, text: str) -> int:
@@ -203,7 +208,11 @@ class VLLMSamplerClientServer:
                  startup_timeout: int = 300,
                  quantize: str = None,
                  max_concurrent_requests: int = 6,
-                 sharded: bool = None):
+                 sharded: bool = None, 
+                 visible_devices: Union[List[int], str] = None, 
+                 prometheus_port: int = None, 
+                 log_dir: str = None, 
+                 timeout: int = 30):
         
         self.model_name = model_name
         self.tensor_parallel_size = tensor_parallel_size
@@ -219,10 +228,15 @@ class VLLMSamplerClientServer:
         self.quantize = quantize
         self.max_concurrent_requests = max_concurrent_requests
         self.sharded = sharded
-        
+        if isinstance(visible_devices, list):
+            self.visible_devices = ','.join(str(device) for device in visible_devices)
+        else:
+            self.visible_devices = visible_devices
+        self.log_dir = log_dir
         # Generate random port if not specified
         self.port = port or random.randint(8000, 9000)
-        
+        self.prometheus_port = prometheus_port or self.port + 1
+        self.timeout = timeout
         # Generate random API key if not specified
         self.api_key = api_key or ''.join(random.choices(string.ascii_letters + string.digits, k=20))
         
@@ -242,13 +256,19 @@ class VLLMSamplerClientServer:
         atexit.register(self.cleanup)
         
         # Start the server
+        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
         self.start_server()
         self.init_client()
         
     def make_client(self):
         return OpenAI(
             base_url=self.base_url,
-            api_key=self.api_key
+            api_key=self.api_key, 
+            timeout=self.timeout, 
+            max_retries=10,  # Reduce retries
+            http_client=httpx.Client(
+                limits=httpx.Limits(max_connections=10, max_keepalive_connections=5)
+            )
         )
         
     def init_client(self):
@@ -264,14 +284,16 @@ class VLLMSamplerClientServer:
         launcher_args = [
             "--model-id", self.model_name,
             "--port", str(self.port),
+            "--prometheus-port", str(self.prometheus_port),
+            "--payload-limit", str(4000000), 
             "--num-shard", str(self.tensor_parallel_size),  # Use num-shard instead of tensor-parallel-size
             # "--max-model-len", str(self.max_model_len),
             # Max-total-tokens seems to be buggy in the newest TGI version
             # "--max-total-tokens", str(self.max_model_len),
             "--cuda-memory-fraction", str(self.gpu_memory_utilization),
             # "--gpu-memory-utilization", str(self.gpu_memory_utilization),
-            # "--max-concurrent-requests", str(self.max_concurrent_requests),
-            "--max-best-of", str(max(self.n, 2)),  # Set max-best-of to at least N, minimum 2
+            "--max-concurrent-requests", str(256), # 256 is the max supported by the server
+            "--max-best-of", str(max(self.n, 2)),  # Set max-best-of to at least N, minimum 2 
         ]
         
         # Add optional arguments
@@ -288,24 +310,46 @@ class VLLMSamplerClientServer:
         cmd = [
             "sudo",
             f"PATH={WORKING_PATH}",
-            "/usr/local/bin/text-generation-launcher",
-            *launcher_args
         ]
         
+        # Only add CUDA_VISIBLE_DEVICES if it's specified
+        if self.visible_devices is not None:
+            cmd.append(f"CUDA_VISIBLE_DEVICES={self.visible_devices}")
+        
+        cmd.extend([
+            "/usr/local/bin/text-generation-launcher",
+            *launcher_args
+        ])
+        
+        cmd = ' '.join(cmd)
+        if self.log_dir is not None:
+            logfile = os.path.join(self.log_dir, "launcher.ansi")
+            cmd = f"{cmd} 2>&1 | tee {logfile}"
+        
         print(f"Starting text-generation-launcher server on port {self.port}...")
-        print(f"Command: {' '.join(cmd)}")
+        # print(f"Command: {' '.join(cmd)}")
+        print(f"Command: {cmd}")
         
-        # Start the server process
-        self.server_process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            preexec_fn=os.setsid  # Create new process group for clean shutdown
-        )
-        
-        # Wait for server to be ready
-        self._wait_for_server()
+        try: 
+            # Start the server process
+            self.server_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                preexec_fn=os.setsid,  # Create new process group for clean shutdown, 
+                shell=True
+            )
+            
+            # Wait for server to be ready
+            self._wait_for_server()
+        except Exception as e:
+            print(f"Error starting text-generation-launcher server: {e}")
+            traceback.print_exc()
+            # kill process group
+            os.killpg(os.getpgid(self.server_process.pid), signal.SIGKILL)
+            self.server_process.wait()
+            raise
         
         # Initialize OpenAI client
         # self.client = OpenAI(
@@ -352,16 +396,10 @@ class VLLMSamplerClientServer:
         return len(text.split()) * 1.3  # Rough estimate, could be improved
     
     def _truncate_prompt(self, prompt: str, max_prompt_tokens: int) -> str:
-        """Truncate prompt to fit within token limits (rough approximation)."""
-        words = prompt.split()
-        estimated_tokens = len(words) * 1.3
-        
-        if estimated_tokens <= max_prompt_tokens:
-            return prompt
-        
-        # Rough truncation
-        target_words = int(max_prompt_tokens / 1.3)
-        return ' '.join(words[:target_words])
+        return self.tokenizer.decode(self.tokenizer.encode(prompt)[:max_prompt_tokens])
+    
+    def prepare_prompt_for_tgi(self, prompt: str) -> str:
+        return f"{self.tokenizer.bos_token}{prompt}"
     
     def sample(self, prompt: str, max_tokens: int = None, n: int = None, 
                top_p: float = None, temperature: float = None, override_client = None):
@@ -373,6 +411,7 @@ class VLLMSamplerClientServer:
         
         # Truncate prompt if necessary
         prompt = self._truncate_prompt(prompt, self.max_prompt_tokens)
+        prompt = self.prepare_prompt_for_tgi(prompt)
         
         # Set defaults
         if max_tokens is None:
@@ -389,50 +428,58 @@ class VLLMSamplerClientServer:
         max_retries = 5
         base_delay = 0.5
         
-        for attempt in range(max_retries):
-            try:
-                response = _client.completions.create(
-                    model=self.model_name,
-                    prompt=prompt,
-                    max_tokens=max_tokens,
-                    n=n,
-                    temperature=temperature,
-                    top_p=top_p,
-                    stop=self.stop_sequences if self.stop_sequences else None, 
-                    # add_special_tokens=True
-                    
-                )
-                
-                # Create CompletionOutput objects to match VLLM format
-                outputs = []
-                for i, choice in enumerate(response.choices):
-                    completion_output = CompletionOutput(
-                        index=i,
-                        text=choice.text,
-                        finish_reason=choice.finish_reason
+        # Collect all outputs from iterative n=1 calls
+        all_outputs = []
+        
+        # Iteratively sample n times with n=1 to work around server issues
+        for sample_idx in range(n):
+            for attempt in range(max_retries):
+                try:
+                    response = _client.completions.create(
+                        model=self.model_name,
+                        prompt=prompt,
+                        max_tokens=max_tokens,
+                        n=1,  # Always use n=1 for individual calls
+                        temperature=temperature,
+                        top_p=top_p,
+                        stop=self.stop_sequences if self.stop_sequences else None, 
+                        # add_special_tokens=True
+                        
                     )
-                    outputs.append(completion_output)
-                
-                # Return list with single RequestOutput object to match original VLLM behavior
-                return [RequestOutput(
-                    prompt=prompt,
-                    outputs=outputs
-                )]
-                
-            # except Exception as e:
-            except (openai.APIConnectionError, openai.APIError, requests.exceptions.RequestException) as e:
-                if attempt == max_retries - 1:
-                    print(f"Error during sampling after {max_retries} attempts: {e}")
+                    
+                    # Create CompletionOutput object for this sample
+                    if response.choices:
+                        choice = response.choices[0]  # Should only be one choice since n=1
+                        completion_output = CompletionOutput(
+                            index=sample_idx,  # Use the overall sample index
+                            text=choice.text,
+                            finish_reason=choice.finish_reason
+                        )
+                        all_outputs.append(completion_output)
+                    
+                    # Break out of retry loop on success
+                    break
+                    
+                except (openai.APIConnectionError, openai.APIError, openai.APITimeoutError, requests.exceptions.RequestException) as e:
+                    if attempt == max_retries - 1:
+                        print(f"Error during sampling (sample {sample_idx + 1}/{n}) after {max_retries} attempts: {e}")
+                        traceback.print_exc()
+                        raise
+                    
+                    # Exponential backoff: delay = base_delay * (2 ^ attempt)
+                    delay = base_delay * (2 ** attempt)
+                    print(f"Sample {sample_idx + 1}/{n}, attempt {attempt + 1} failed: {e}. Retrying in {delay} seconds...")
+                    time.sleep(delay)
+                    
+                except Exception as e:
+                    print(f"Error during sampling (sample {sample_idx + 1}/{n}): {e}")
                     raise
-                
-                # Exponential backoff: delay = base_delay * (2 ^ attempt)
-                delay = base_delay * (2 ** attempt)
-                print(f"Attempt {attempt + 1} failed: {e}. Retrying in {delay} seconds...")
-                time.sleep(delay)
-                
-            except Exception as e:
-                print(f"Error during sampling: {e}")
-                raise
+        
+        # Return list with single RequestOutput object to match original VLLM behavior
+        return [RequestOutput(
+            prompt=prompt,
+            outputs=all_outputs
+        )]
     
     def sample_batch(self, prompts: List[str], max_tokens: int = None, n: int = None,
                     top_p: float = None, temperature: float = None, override_client = None):
@@ -445,38 +492,38 @@ class VLLMSamplerClientServer:
         
         return results
     
-    def chat_completion(self, messages: List[Dict[str, str]], max_tokens: int = None,
-                       n: int = None, top_p: float = None, temperature: float = None) -> List[str]:
-        """Generate chat completions using the chat API."""
-        if self.client is None:
-            raise ValueError("Server is not running. Call start_server() first.")
+    # def chat_completion(self, messages: List[Dict[str, str]], max_tokens: int = None,
+    #                    n: int = None, top_p: float = None, temperature: float = None) -> List[str]:
+    #     """Generate chat completions using the chat API."""
+    #     if self.client is None:
+    #         raise ValueError("Server is not running. Call start_server() first.")
         
-        # Set defaults
-        if max_tokens is None:
-            max_tokens = self.max_tokens
-        if n is None:
-            n = self.n
-        if top_p is None:
-            top_p = self.top_p
-        if temperature is None:
-            temperature = self.temperature
+    #     # Set defaults
+    #     if max_tokens is None:
+    #         max_tokens = self.max_tokens
+    #     if n is None:
+    #         n = self.n
+    #     if top_p is None:
+    #         top_p = self.top_p
+    #     if temperature is None:
+    #         temperature = self.temperature
         
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                max_tokens=max_tokens,
-                n=n,
-                temperature=temperature,
-                top_p=top_p,
-                stop=self.stop_sequences if self.stop_sequences else None
-            )
+    #     try:
+    #         response = self.client.chat.completions.create(
+    #             model=self.model_name,
+    #             messages=messages,
+    #             max_tokens=max_tokens,
+    #             n=n,
+    #             temperature=temperature,
+    #             top_p=top_p,
+    #             stop=self.stop_sequences if self.stop_sequences else None
+    #         )
             
-            return [choice.message.content for choice in response.choices]
+    #         return [choice.message.content for choice in response.choices]
             
-        except Exception as e:
-            print(f"Error during chat completion: {e}")
-            raise
+    #     except Exception as e:
+    #         print(f"Error during chat completion: {e}")
+    #         raise
     
     def is_server_running(self) -> bool:
         """Check if the server is still running."""
@@ -488,16 +535,22 @@ class VLLMSamplerClientServer:
             return False
         
         # Try to make a simple request to check if server is responding
+        return self.check_server_health() 
+        
+        
+    def check_server_health(self):
         try:
-            # Use the OpenAI client to test if server is responding
-            test_client = self.make_client()
-            # Try to list models as a simple health check
-            response = requests.get(f"http://localhost:{self.port}/v1/models", 
-                                  headers={"Authorization": f"Bearer {self.api_key}"}, 
-                                  timeout=5)
-            return response.status_code == 200
+            return self.get_server_response() == 200
         except requests.exceptions.RequestException:
             return False
+        
+    def get_server_response(self):
+        try:
+            response = requests.get(f"http://localhost:{self.port}/health", 
+                                  timeout=5)
+            return response.status_code
+        except requests.exceptions.RequestException:
+            return -1
     
     def _signal_handler(self, signum, frame):
         """Handle interrupt signals."""
@@ -530,11 +583,11 @@ class VLLMSamplerClientServer:
             
             try:
                 # Send SIGTERM to the process group
-                os.killpg(os.getpgid(self.server_process.pid), signal.SIGTERM)
+                os.killpg(os.getpgid(self.server_process.pid), signal.SIGINT)
                 
                 # Wait for graceful shutdown
                 try:
-                    self.server_process.wait(timeout=10)
+                    self.server_process.wait(timeout=20)
                 except subprocess.TimeoutExpired:
                     # Force kill if it doesn't shut down gracefully
                     print("Force killing text-generation-launcher server...")
@@ -554,3 +607,82 @@ class VLLMSamplerClientServer:
         if hasattr(self, '_monitor_thread') and self._monitor_thread and self._monitor_thread.is_alive():
             # Monitor thread is daemon, so it will be cleaned up automatically
             self._monitor_thread = None
+
+class VLLMSamplerServerClone(VLLMSamplerClientServer):
+    def __init__(self, model_name: str, 
+                 tensor_parallel_size: int = 1,
+                 max_model_len: int = 4096,
+                 gpu_memory_utilization: float = 0.9,
+                 trust_remote_code: bool = True,
+                 n: int = 5,
+                 top_p: float = None,
+                 temperature: float = 1.0,
+                 stop_sequences: List[str] = None,
+                 max_tokens: int = 4096,
+                 port: int = None,
+                 api_key: str = None,
+                 startup_timeout: int = 300,
+                 quantize: str = None,
+                 max_concurrent_requests: int = 6,
+                 sharded: bool = None, 
+                 visible_devices: Union[List[int], str] = None, 
+                 prometheus_port: int = None, 
+                 log_dir: str = None, 
+                 timeout: int = 15):
+        
+        # do not start the server, do all other init 
+        self.model_name = model_name
+        self.tensor_parallel_size = tensor_parallel_size
+        self.max_model_len = max_model_len
+        self.gpu_memory_utilization = gpu_memory_utilization
+        self.trust_remote_code = trust_remote_code
+        self.n = n
+        self.top_p = top_p
+        self.temperature = temperature
+        self.stop_sequences = stop_sequences or []
+        self.max_tokens = max_tokens
+        self.startup_timeout = startup_timeout
+        self.quantize = quantize
+        self.max_concurrent_requests = max_concurrent_requests
+        self.sharded = sharded
+        if isinstance(visible_devices, list):
+            self.visible_devices = ','.join(str(device) for device in visible_devices)
+        else:
+            self.visible_devices = visible_devices
+        self.log_dir = log_dir
+        self.port = port 
+        assert self.port is not None, "Port is not set, it is required for the server to be running"
+        self.prometheus_port = prometheus_port or self.port + 1
+        self.timeout = timeout
+        # Generate random API key if not specified
+        self.api_key = api_key or ''.join(random.choices(string.ascii_letters + string.digits, k=20))
+        
+        self.base_url = f"http://localhost:{self.port}/v1"
+        self.server_process = None
+        self.client = None
+        
+        self.max_prompt_tokens = max_model_len // 2
+        
+        
+         
+        self._cleanup_called = False
+        
+        # Register signal handlers and atexit for this instance
+        # signal.signal(signal.SIGINT, self._signal_handler)   # Ctrl+C
+        # signal.signal(signal.SIGTERM, self._signal_handler)  # Termination
+        # atexit.register(self.cleanup)
+        
+        # Start the server
+        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
+        
+        self.init_client()
+        
+        if not (return_value := self.get_server_response()) == 200:
+            logger.error(f"Check server health failed: server response {return_value}")
+            # raise ValueError(f"Check server health failed: server response {return_value}")
+        
+        
+        
+        
+        
+        
