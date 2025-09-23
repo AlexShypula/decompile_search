@@ -1,0 +1,19 @@
+input_file: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/filtered_results.jsonl"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_6.7b_n32_ghidra_O0"
+input_column: "decompile_-O0.source"
+model_name: LLM4Binary/llm4decompile-6.7b-v2
+tensor_parallel_size: 4
+max_model_len: 4096
+gpu_memory_utilization: 0.9
+trust_remote_code: true
+temperature: 0.8
+top_p: 1.0
+top_k: -1
+num_samples: 32
+max_tokens: 4096
+stop_sequences: ['#', '\n\n\n']
+debug: false
+limit: null
+start_from: 0
+devices: "0,1,2,3" 
+max_batch_size: null

@@ -16,7 +16,7 @@ optimization_level: "O0"
 #   - "O2"
 
 # Output directory where all HF-formatted datasets will be written
-output_directory: "/workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O0_reeval/training_pairs_out_fixed_compilation_errors"
+output_directory: "/workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O0_reeval/training_pairs_out_fixed_compilation_errors_canon_asm_O0"
 
 # Column names in your JSONL files
 input_column: "decompile_-O0.source"        # Column containing the input text (e.g., decompiled source)
@@ -43,6 +43,7 @@ logspace: true
 
 # Processing options
 limit: null          # Limit number of samples per file (null = no limit)
+# limit: 50          # Limit number of samples per file (null = no limit)
 start_from: 0        # Start processing from this index
 shuffle: false       # Shuffle input rows before processing
 debug: false         # Enable debug logging
