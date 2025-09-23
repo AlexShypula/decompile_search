@@ -4,7 +4,7 @@ from scripts.inference import run_batch_inference, setup_logging, prepare_batch_
 from scripts.evaluator import process_row as evaluate_decompiled_row
 from scripts.evaluator import tqdm_joblib 
 from scripts.create_training_pairs import extract_input_data
-from src.models.vllm_sampler import VLLMSampler, VLLMSamplerClientServer
+from src.models.vllm_sampler import VLLMSampler, VLLMSamplerClientServer, VLLMSamplerServerClone
 from src.utils.reward_func import reward_func
 from src.utils.prompt import edit_create_prompt, extract_c_function
 from src.utils.exebench import ExebenchEvaluator, extract_compilation_error
@@ -23,7 +23,8 @@ from tqdm import tqdm
 import logging
 import numpy as np
 from datetime import datetime
-
+import json
+import time
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
@@ -67,6 +68,7 @@ class SearchConfig:
     max_model_len: int = 4096
     gpu_memory_utilization: float = 0.9
     trust_remote_code: bool = True
+    port: int = None
     
     # LLM parameters
     
@@ -325,20 +327,265 @@ def edit_process_row(row, cfg, llm, iteration: int, override_client = None):
     ## return the results 
     return row
 
+def summarize_row(row, cfg):
+    """Collect all results from a row for best-of-N analysis."""
+    all_results = {}
+    result_idx = 0
+    
+    # First collect initial results if they exist
+    if cfg.results_column_name and cfg.results_column_name in row and isinstance(row[cfg.results_column_name], dict):
+        initial_results = row[cfg.results_column_name]
+        for key, result in initial_results.items():
+            all_results[result_idx] = result
+            result_idx += 1
+    
+    # Then collect edit results from each iteration
+    for i in range(1, cfg.search_depth + 1):
+        results_key = f"edit_results_{i}"
+        if results_key in row and isinstance(row[results_key], dict):
+            results = row[results_key]
+            for key, result in results.items():
+                all_results[result_idx] = result
+                result_idx += 1
+    
+    # Calculate max possible generations
+    max_total_generations = cfg.search_depth * cfg.search_breadth
+    if cfg.results_column_name and cfg.results_column_name in row:
+        # Add initial generations count
+        initial_count = len(row.get(cfg.results_column_name, {}))
+        max_total_generations += initial_count
+    
+    return all_results, max_total_generations
+
+
+def compute_best_of_n_stats(all_row_results, output_dir):
+    """Compute best-of-N statistics for compilation, runtime, io_correct, and io_percentage."""
+    logger = logging.getLogger(__name__)
+    
+    # Find maximum number of generations across all rows
+    max_generations = 0
+    for row_results in all_row_results:
+        if isinstance(row_results, dict) and row_results:
+            max_idx = max((int(k) for k in row_results.keys() if str(k).isdigit()), default=-1)
+            if max_idx + 1 > max_generations:
+                max_generations = max_idx + 1
+
+    if max_generations == 0:
+        logger.warning("No valid results found for best-of-N analysis")
+        return
+
+    best_of_n_stats = {}
+    for N in range(1, max_generations + 1):
+        n_rows = 0
+        n_compile = 0
+        n_runtime = 0
+        n_io = 0
+        io_percentages = []
+        asm_distances = []
+        c_distances = []
+        
+        for row_results in all_row_results:
+            if not isinstance(row_results, dict) or not row_results:
+                continue
+                
+            n_rows += 1
+            found_compile = False
+            found_runtime = False
+            found_io = False
+            best_io_percentage = 0.0
+            best_asm_distance = float('inf')
+            best_c_distance = float('inf')
+            
+            # Sort keys to ensure consistent "first N" selection
+            available_keys = sorted(row_results.keys(), key=lambda x: int(x) if str(x).isdigit() else float('inf'))
+            
+            for i, key in enumerate(available_keys[:N]):
+                res = row_results.get(key)
+                if res is None:
+                    continue
+                    
+                if not res.get("compilation_failed", True):
+                    found_compile = True
+                if not res.get("run_failed", True):
+                    found_runtime = True
+                if res.get("io_correct", False):
+                    found_io = True
+                    
+                best_io_percentage = max(best_io_percentage, res.get("io_percentage", 0.0))
+                best_asm_distance = min(best_asm_distance, res.get("asm_dist", float('inf')))
+                best_c_distance = min(best_c_distance, res.get("c_dist", float('inf')))
+            
+            if found_compile:
+                n_compile += 1
+            if found_runtime:
+                n_runtime += 1
+            if found_io:
+                n_io += 1
+                
+            io_percentages.append(best_io_percentage)
+            asm_distances.append(best_asm_distance if best_asm_distance != float('inf') else 1.0)
+            c_distances.append(best_c_distance if best_c_distance != float('inf') else 1.0)
+
+        best_of_n_stats[N] = {
+            "n_rows": n_rows,
+            "compile_success_rate": n_compile / n_rows if n_rows else 0,
+            "runtime_success_rate": n_runtime / n_rows if n_rows else 0,
+            "io_success_rate": n_io / n_rows if n_rows else 0,
+            "mean_best_io_percentage": sum(io_percentages) / len(io_percentages) if io_percentages else 0,
+            "mean_best_asm_distance": sum(asm_distances) / len(asm_distances) if asm_distances else 0,
+            "mean_best_c_distance": sum(c_distances) / len(c_distances) if c_distances else 0,
+        }
+
+    # Save to JSON
+    out_json = os.path.join(output_dir, "best_of_n_stats.json")
+    with open(out_json, 'w') as f:
+        json.dump(best_of_n_stats, f, indent=2)
+    
+    # Save to YAML
+    out_yaml = os.path.join(output_dir, "best_of_n_stats.yaml")
+    with open(out_yaml, 'w') as f:
+        yaml.dump(best_of_n_stats, f)
+    
+    # Save to CSV
+    import pandas as pd
+    df = pd.DataFrame.from_dict(best_of_n_stats, orient='index')
+    out_csv = os.path.join(output_dir, "best_of_n_stats.csv")
+    df.to_csv(out_csv)
+    
+    logger.info(f"Best-of-N statistics saved to: {out_json}, {out_yaml}, {out_csv}")
+    
+    # Log first few N values
+    logger.info("Best-of-N statistics (first 5 N):")
+    for N in range(1, min(6, max_generations + 1)):
+        stats = best_of_n_stats[N]
+        logger.info(f"N={N}: compile={stats['compile_success_rate']:.2%}, runtime={stats['runtime_success_rate']:.2%}, io={stats['io_success_rate']:.2%}, mean_io%={stats['mean_best_io_percentage']:.1f}")
+    
+    return best_of_n_stats
+
+
+def compute_dataset_summary_stats(all_row_results, output_dir):
+    """Compute overall dataset summary statistics."""
+    logger = logging.getLogger(__name__)
+    
+    total_rows = len(all_row_results)
+    total_generations = 0
+    rows_with_compile_success = 0
+    rows_with_runtime_success = 0
+    rows_with_io_success = 0
+    
+    all_io_percentages = []
+    all_asm_distances = []
+    all_c_distances = []
+    
+    for row_results in all_row_results:
+        if not isinstance(row_results, dict) or not row_results:
+            continue
+            
+        total_generations += len(row_results)
+        
+        # Check if this row has any successful results
+        has_compile_success = False
+        has_runtime_success = False
+        has_io_success = False
+        
+        for result in row_results.values():
+            if not result.get("compilation_failed", True):
+                has_compile_success = True
+            if not result.get("run_failed", True):
+                has_runtime_success = True
+            if result.get("io_correct", False):
+                has_io_success = True
+                
+            # Collect all metrics
+            all_io_percentages.append(result.get("io_percentage", 0.0))
+            asm_dist = result.get("asm_dist", float('inf'))
+            c_dist = result.get("c_dist", float('inf'))
+            all_asm_distances.append(asm_dist if asm_dist != float('inf') else 1.0)
+            all_c_distances.append(c_dist if c_dist != float('inf') else 1.0)
+        
+        if has_compile_success:
+            rows_with_compile_success += 1
+        if has_runtime_success:
+            rows_with_runtime_success += 1
+        if has_io_success:
+            rows_with_io_success += 1
+    
+    summary_stats = {
+        "total_rows": total_rows,
+        "total_generations": total_generations,
+        "avg_generations_per_row": total_generations / total_rows if total_rows else 0,
+        "rows_with_compile_success": rows_with_compile_success,
+        "rows_with_runtime_success": rows_with_runtime_success,
+        "rows_with_io_success": rows_with_io_success,
+        "compile_success_rate": rows_with_compile_success / total_rows if total_rows else 0,
+        "runtime_success_rate": rows_with_runtime_success / total_rows if total_rows else 0,
+        "io_success_rate": rows_with_io_success / total_rows if total_rows else 0,
+        "mean_io_percentage": sum(all_io_percentages) / len(all_io_percentages) if all_io_percentages else 0,
+        "mean_asm_distance": sum(all_asm_distances) / len(all_asm_distances) if all_asm_distances else 0,
+        "mean_c_distance": sum(all_c_distances) / len(all_c_distances) if all_c_distances else 0,
+    }
+    
+    # Save to JSON
+    out_json = os.path.join(output_dir, "dataset_summary_stats.json")
+    with open(out_json, 'w') as f:
+        json.dump(summary_stats, f, indent=2)
+    
+    # Save to YAML
+    out_yaml = os.path.join(output_dir, "dataset_summary_stats.yaml")
+    with open(out_yaml, 'w') as f:
+        yaml.dump(summary_stats, f)
+    
+    logger.info(f"Dataset summary statistics saved to: {out_json}, {out_yaml}")
+    logger.info(f"Dataset summary: {total_rows} rows, {total_generations} total generations")
+    logger.info(f"Success rates - compile: {summary_stats['compile_success_rate']:.2%}, runtime: {summary_stats['runtime_success_rate']:.2%}, io: {summary_stats['io_success_rate']:.2%}")
+    
+    return summary_stats
+
+
+def make_llm(cfg, sampler_class): 
+    # Base parameters that all sampler classes accept
+    base_params = {
+        'model_name': cfg.edit_model_path,
+        'tensor_parallel_size': cfg.tensor_parallel_size,
+        'max_model_len': cfg.max_model_len,
+        'gpu_memory_utilization': cfg.gpu_memory_utilization,
+        'trust_remote_code': cfg.trust_remote_code,
+        'temperature': cfg.edit_temperature,
+        'top_p': cfg.edit_top_p,
+        'n': cfg.edit_num_samples,
+        'max_tokens': cfg.edit_max_tokens,
+        'stop_sequences': cfg.edit_stop_sequences,
+        'visible_devices': cfg.devices,
+    }
+    
+    # Add parameters specific to ClientServer classes
+    if sampler_class in [VLLMSamplerClientServer, VLLMSamplerServerClone]:
+        base_params['log_dir'] = cfg.output_dir
+        if hasattr(cfg, 'port') and cfg.port is not None:
+            base_params['port'] = cfg.port
+    
+    llm = sampler_class(**base_params)
+    return llm
+
 
 def iteratively_edit_process_row(row, cfg, llm): 
     
     
-    
+    if llm is None:
+        llm = make_llm(cfg, VLLMSamplerServerClone)
 
         
-    _override_client = llm.make_client() if isinstance(llm, VLLMSamplerClientServer) else None
-        
-    
+    # _override_client = llm.make_client() if isinstance(llm, VLLMSamplerClientServer) else None
+
     for i in range(1, cfg.search_depth + 1):
-        row = edit_process_row(row, cfg, llm, i, _override_client)
+        row = edit_process_row(row, cfg, llm, i)
         if row[f"edit_step_successful_{i}"]:
             break
+    
+    # Collect all results for this row for later analysis
+    row_results, max_total_generations = summarize_row(row, cfg)
+    row["all_results_for_analysis"] = row_results
+    row["max_total_generations"] = max_total_generations
         
     return row
     
@@ -487,7 +734,6 @@ def main():
             logger.warning(f"Error during decompilation model cleanup: {e}")
         
         # Add a small delay to ensure cleanup is complete
-        import time
         time.sleep(2)
         
         
@@ -522,18 +768,10 @@ def main():
     else:
         SamplerClass = VLLMSampler
             
-    edit_llm = SamplerClass(
-        model_name=cfg.edit_model_path,
-        tensor_parallel_size=cfg.tensor_parallel_size,
-        max_model_len=cfg.max_model_len,
-        gpu_memory_utilization=cfg.gpu_memory_utilization,
-        trust_remote_code=cfg.trust_remote_code,
-        temperature=cfg.edit_temperature,
-        top_p=cfg.edit_top_p,
-        n=cfg.edit_num_samples,
-        max_tokens=cfg.edit_max_tokens,
-        stop_sequences=cfg.edit_stop_sequences,
-    )
+    edit_llm = make_llm(cfg, SamplerClass)
+    
+    if cfg.parallel_row_processing_workers > 1:
+        setattr(cfg, "port", edit_llm.port)
     
     n_total_rows = len(decompiled_results)
     total_successful_rows = len(successful_rows)
@@ -551,14 +789,19 @@ def main():
     n_rows_attempted = 0
     logger.info(f"Editing {n_remaining_rows}/{total_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows, {n_rows_attempted}/{n_unsuccessful_rows} rows attempted")
     
+    _edit_llm = None if cfg.parallel_row_processing_workers > 1 else edit_llm
+    elapsed_time = 0
+    start_time = time.time()
     
     with tqdm(total=n_unsuccessful_rows, desc=desc, position=0, leave=True) as progress_bar:
     # with tqdm_joblib(tqdm(total=n_unsuccessful_rows, desc=desc, position=0, leave=True)) as progress_bar:
         for edited_row in Parallel(n_jobs=cfg.parallel_row_processing_workers, prefer="threads", return_as="generator_unordered")(
-        # for edited_row in Parallel(n_jobs=cfg.parallel_row_processing_workers, return_as="generator_unordered")(
-            delayed(iteratively_edit_process_row)(row, cfg, edit_llm) for row in unsuccessful_rows.to_dict('records')
+        # for edited_row in Parallel(n_jobs=cfg.parallel_row_processing_workers, return_as="generator_unordered", verbose=10)(
+            delayed(iteratively_edit_process_row)(row, cfg, _edit_llm) for row in unsuccessful_rows.to_dict('records')
         ):
             
+            
+
             # if edited_row[f"edit_step_successful_{cfg.search_depth}"]:
             is_successful = False
             for i in range(1, cfg.search_depth + 1):
@@ -578,6 +821,11 @@ def main():
             # Manually update the progress bar
             progress_bar.update(1)
             desc = f"Editing {n_remaining_rows}/{n_unsuccessful_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows success rate: {n_new_successful_rows / n_rows_attempted * 100:.2f}%, {n_rows_attempted}/{n_unsuccessful_rows} rows attempted"
+            
+            elapsed_time = time.time() - start_time
+            average_time_per_row = elapsed_time / n_rows_attempted
+            estimated_time_remaining = average_time_per_row * (n_unsuccessful_rows - n_rows_attempted)
+            desc += f", Estimated time remaining: {estimated_time_remaining/60/60:.2f} hours. Average time per row: {average_time_per_row/60:.2f} minutes"
             progress_bar.set_description(desc)
             logging.debug(desc)
     
@@ -610,6 +858,23 @@ def main():
     
     logger.info(f"After editing, {len(successful_rows) / len(decompiled_results) * 100:.2f}% of rows are successful: {len(successful_rows)}/{len(decompiled_results)}")
     logger.info(f"After editing, {len(unsuccessful_rows) / len(decompiled_results) * 100:.2f}% of rows are unsuccessful: {len(unsuccessful_rows)}/{len(decompiled_results)}")
+    
+    # Compute and save comprehensive statistics
+    logger.info("Computing comprehensive statistics...")
+    all_row_results = []
+    for _, row in all_rows.iterrows():
+        if "all_results_for_analysis" in row:
+            all_row_results.append(row["all_results_for_analysis"])
+        else:
+            # Fallback: collect results from the row
+            row_results, _ = summarize_row(row, cfg)
+            all_row_results.append(row_results)
+    
+    # Compute dataset summary statistics
+    compute_dataset_summary_stats(all_row_results, cfg.output_dir)
+    
+    # Compute best-of-N statistics
+    compute_best_of_n_stats(all_row_results, cfg.output_dir)
     
     
     
