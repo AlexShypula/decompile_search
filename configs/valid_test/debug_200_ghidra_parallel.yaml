@@ -3,7 +3,7 @@
 
 # Input/Output
 input_file: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/detailed_results.jsonl"
-output_dir: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/debug_search_results_200_3b_edit_w_ghidra_v2"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/debug_search_results_200_3b_edit_w_ghidra_tgi"
 
 # Model paths
 # edit_model_path: "/workspaces/decompile_search/data/models/train_real_simple_io/edit_with_ghidra_O0_llama1B/checkpoint-18380"
@@ -35,7 +35,7 @@ search_breadth: 12                                  # Only 4 candidates per iter
 search_beam_width: 3                               # Keep top 2 candidates
 
 # Performance settings - REDUCED FOR DEBUGGING
-parallel_exebench_workers: 10                       # Fewer workers for easier debugging
+parallel_exebench_workers: 15                       # Fewer workers for easier debugging
 parallel_row_processing_workers: 10                 # Single worker for debugging
 
 # VLLM settings
@@ -43,6 +43,7 @@ tensor_parallel_size: 1
 max_model_len: 4096
 gpu_memory_utilization: 0.9                        # Lower memory usage for debugging
 trust_remote_code: true
+# port: 8340
 
 # LLM generation parameters (for editing)
 edit_temperature: 0.7
@@ -59,7 +60,7 @@ limit: 200                                         # Process only 1 sample for d
 start_from: 0                                      # Start from first sample
 shuffle: true
 seed: 42
-devices: "6,7"                                       # Use only first GPU
+devices: "6"                                       # Use only first GPU
 
 # Reward function weights (must sum to 1.0)
 compilation_weight: 0.25                           # Weight for compilation success

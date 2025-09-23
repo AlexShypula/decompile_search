@@ -3,7 +3,7 @@
 
 # Input/Output
 input_file: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/detailed_results.jsonl"
-output_dir: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/debug_search_results_200_3b_edit_w_asm_v2"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/debug_search_results_200_3b_edit_w_asm_tgi"
 
 # Model paths
 # edit_model_path: "/workspaces/decompile_search/data/models/train_real_simple_io/edit_with_ghidra_O0_llama1B/checkpoint-18380"
@@ -35,7 +35,7 @@ search_breadth: 12                                  # Only 4 candidates per iter
 search_beam_width: 3                               # Keep top 2 candidates
 
 # Performance settings - REDUCED FOR DEBUGGING
-parallel_exebench_workers: 10                       # Fewer workers for easier debugging
+parallel_exebench_workers: 15                       # Fewer workers for easier debugging
 parallel_row_processing_workers: 10                 # Single worker for debugging
 
 # VLLM settings
