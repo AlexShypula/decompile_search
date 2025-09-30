@@ -71,7 +71,8 @@ def setup_logging(debug=False, log_file=None):
 
 def prepare_batch_inputs(
     samples: List[Dict[str, Any]], 
-    input_column: str
+    input_column: str, 
+    opt_level: str = "O0"
 ) -> List[Dict[str, Any]]:
     """Prepare all inputs for batch processing"""
     
@@ -83,7 +84,7 @@ def prepare_batch_inputs(
             # Extract input data based on column specification
             input_data = None
             input_type = None
-            opt_level = "O0"  # Default optimization level
+            # opt_level = "O0"  # Default optimization level
             
             # if input_column == "decompile.source":
             if "decompile" in input_column:
@@ -97,7 +98,7 @@ def prepare_batch_inputs(
                 input_data = sample.get("disassembly", "")
                 input_type = "disassembly"
                 # Extract opt level for assembly
-                opt_level = sample.get("opt_level", "O0")
+                opt_level = sample.get("opt_level", opt_level)
             else:
                 # Try to parse as nested key
                 raise NotImplementedError(f"Unsupported input column: {input_column}, only decompile.source and disassembly are supported")
