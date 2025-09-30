@@ -115,6 +115,13 @@ pip install numpy == 2.2.0
 pip install hf_xet  # Hugging Face XET (try pip first)
 pip install ghidrecomp
 pip install flash-attn
+pip install nvidia-ml-py
+pip install autotrain-advanced
+
+# add pythonpath to bashrc
+echo 'export PYTHONPATH=/workspaces/decompile_search:$PYTHONPATH' >> ~/.bashrc
+echo "conda activate ai_research" >> ~/.bashrc
+source ~/.bashrc
 
 
 # deepspeed already installed above (line 47) but may fail due to CUDA issues 
