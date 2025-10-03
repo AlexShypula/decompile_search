@@ -24,10 +24,12 @@ from transformers import (
 )
 from torch import nn
 from torch.nn import MSELoss
+from torch.nn import CrossEntropyLoss
 from transformers.trainer_callback import PrinterCallback
 
 # from autotrain.trainers.text_regression import utils
 from autotrain.trainers.text_regression.dataset import TextRegressionDataset
+from autotrain.trainers.text_classification.dataset import TextClassificationDataset
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -66,6 +68,7 @@ class TextRegressionConfig:
     warmup_ratio: float = 0.1
     dataloader_pin_memory: bool = False
     use_liger_kernel: bool = False
+    task: str = "text_regression" # text_regression or text_classification
     
     # Evaluation and checkpointing
     eval_strategy: str = "steps"
@@ -74,6 +77,7 @@ class TextRegressionConfig:
     save_total_limit: int = 2
     early_stopping_patience: int = 3
     early_stopping_threshold: float = 0.001
+    resume_from_checkpoint: bool = False
     
     # FSDP configuration
     use_fsdp: bool = False
@@ -167,6 +171,34 @@ def single_column_regression_metrics(pred):
     return pred_dict
 
 
+def single_column_classification_metrics(pred):
+    raw_predictions, labels = pred
+    
+    predictions_binary = (raw_predictions >= 0.5).astype(int)
+    
+    
+    def safe_compute(metric_func, *args, default=-999):
+        """
+        Safely compute a metric, returning default value if computation fails.
+        Args are passed directly to metric_func.
+        """
+        try:
+            return float(metric_func(*args))
+        except Exception:
+            return default
+        
+    pred_dict = {
+        "accuracy": safe_compute(metrics.accuracy_score, labels, predictions_binary),
+        "f1": safe_compute(metrics.f1_score, labels, predictions_binary, default=0.0) if labels.sum() > 0 else 0.0,
+        "precision": safe_compute(metrics.precision_score, labels, predictions_binary, default=0.0) if predictions_binary.sum() > 0 else 0.0,
+        "recall": safe_compute(metrics.recall_score, labels, predictions_binary, default=0.0) if labels.sum() > 0 else 0.0,
+        "auroc": safe_compute(metrics.roc_auc_score, labels, raw_predictions, default=0.0) if len(np.unique(labels)) > 1 else 0.0,
+    }
+    
+    return pred_dict
+
+
+
 
 def load_config(config_path: str) -> TextRegressionConfig:
     """Load configuration from YAML file"""
@@ -236,6 +268,15 @@ def load_config(config_path: str) -> TextRegressionConfig:
 
 def setup_model_and_tokenizer(config: TextRegressionConfig):
     """Setup model and tokenizer for text regression"""
+    if config.task == "text_regression":
+        return setup_model_and_tokenizer_regression(config)
+    elif config.task == "text_classification":
+        return setup_model_and_tokenizer_classification(config)
+    else:
+        raise ValueError(f"Invalid task: {config.task}")
+
+def setup_model_and_tokenizer_regression(config: TextRegressionConfig):
+    """Setup model and tokenizer for text regression"""
     # Setup model config for regression (single output)
     model_config = AutoConfig.from_pretrained(config.base_model, num_labels=1)
     model_config._num_labels = 1
@@ -266,9 +307,29 @@ def setup_model_and_tokenizer(config: TextRegressionConfig):
             ignore_mismatched_sizes=True,
         )
 
-    
-    
     return model, tokenizer
+
+
+def setup_model_and_tokenizer_classification(config: TextRegressionConfig):
+    """Setup model and tokenizer for classification"""
+    model_config = AutoConfig.from_pretrained(config.base_model, num_labels=2)
+    model_config._num_labels = 2
+    id2label = {0: "NEGATIVE", 1: "POSITIVE"}
+    model_config.id2label = id2label
+    label2id = {v: k for k, v in id2label.items()}
+    model_config.label2id = label2id
+
+    tokenizer = AutoTokenizer.from_pretrained(config.base_model)
+    tokenizer.pad_token = tokenizer.eos_token
+
+    model = AutoModelForSequenceClassification.from_pretrained(
+        config.base_model,
+        config=model_config,
+        ignore_mismatched_sizes=True,
+    )
+
+    return model, tokenizer
+    
 
 
 def load_datasets(config: TextRegressionConfig, tokenizer: AutoTokenizer):
@@ -362,6 +423,9 @@ def load_datasets(config: TextRegressionConfig, tokenizer: AutoTokenizer):
         length = len(tokenizer.encode(prompt, add_special_tokens=True))
         return length <= config.max_seq_length
     
+    # def add_label(example):
+    #     example["label"] = (example[config.target_column] / 100 )
+    
     train_data = train_data.filter(filter_on_length, num_proc=8)
     valid_data = valid_data.filter(filter_on_length, num_proc=8) if valid_data is not None else None
     
@@ -369,6 +433,12 @@ def load_datasets(config: TextRegressionConfig, tokenizer: AutoTokenizer):
     # Fix: Use the correct column name from config
     train_data = train_data.map(lambda x: {config.target_column: x[config.target_column] / 100.0}, num_proc=8)
     valid_data = valid_data.map(lambda x: {config.target_column: x[config.target_column] / 100.0}, num_proc=8) if valid_data is not None else None
+    
+    if config.task == "text_classification":
+    
+        train_data = train_data.map(lambda x: {"classification_label": (x[config.target_column] == 1.0).astype(int)}, num_proc=8)
+        valid_data = valid_data.map(lambda x: {"classification_label": (x[config.target_column] == 1.0).astype(int)}, num_proc=8) if valid_data is not None else None
+        config.target_column = "classification_label"
     
     # If no validation data but we want to evaluate, create a validation split
     if valid_data is None and config.valid_split is not None:
@@ -442,6 +512,18 @@ class RegressionTrainer(Trainer):
         loss = loss_fct(logits.squeeze(), labels.squeeze())
         
         return (loss, outputs) if return_outputs else loss
+    
+    
+class ClassificationTrainer(Trainer):
+    def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
+        labels = inputs.get("labels")
+        outputs = model(**inputs)
+        logits = outputs.get('logits')
+        loss_fct = CrossEntropyLoss()
+        loss = loss_fct(logits.squeeze(), labels.squeeze())
+
+        return (loss, outputs) if return_outputs else loss
+    
 
 
 def create_training_arguments(config: TextRegressionConfig, has_validation: bool) -> TrainingArguments:
@@ -502,7 +584,8 @@ def train(config: TextRegressionConfig):
     train_data, valid_data = load_datasets(config, tokenizer)
     
     # Create dataset objects
-    train_dataset = TextRegressionDataset(
+    dataset_class = TextRegressionDataset if config.task == "text_regression" else TextClassificationDataset
+    train_dataset = dataset_class(
         data=train_data, 
         tokenizer=tokenizer, 
         config=config
@@ -510,7 +593,7 @@ def train(config: TextRegressionConfig):
     
     valid_dataset = None
     if valid_data is not None:
-        valid_dataset = TextRegressionDataset(
+        valid_dataset = dataset_class(
             data=valid_data,
             tokenizer=tokenizer,
             config=config
@@ -521,32 +604,35 @@ def train(config: TextRegressionConfig):
     
     # Setup callbacks
     callbacks = []
-    if valid_dataset is not None:
-        early_stop = EarlyStoppingCallback(
-            early_stopping_patience=config.early_stopping_patience,
-            early_stopping_threshold=config.early_stopping_threshold,
-        )
-        callbacks.append(early_stop)
+    # if valid_dataset is not None:
+    #     early_stop = EarlyStoppingCallback(
+    #         early_stopping_patience=config.early_stopping_patience,
+    #         early_stopping_threshold=config.early_stopping_threshold,
+    #     )
+    #     callbacks.append(early_stop)
     
     # Initialize wandb
     init_wandb(config)
     
     # Create trainer
-    trainer = RegressionTrainer(
+    trainer_class = RegressionTrainer if config.task == "text_regression" else ClassificationTrainer
+    compute_metrics_func = single_column_regression_metrics if config.task == "text_regression" else single_column_classification_metrics
+    
+    trainer = trainer_class(
         model=model,
         args=training_args,
         train_dataset=train_dataset,
         eval_dataset=valid_dataset,
         callbacks=callbacks,
-        compute_metrics=single_column_regression_metrics,
-    )
+        compute_metrics=compute_metrics_func,
+    )   
     
     # Remove printer callback for cleaner output
     trainer.remove_callback(PrinterCallback)
     
     # Train
     logger.info("Starting training...")
-    trainer.train()
+    trainer.train(resume_from_checkpoint=config.resume_from_checkpoint)
     
     # Save model
     logger.info("Saving model...")
