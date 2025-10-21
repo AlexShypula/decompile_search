@@ -1532,13 +1532,13 @@ class ExebenchEvaluator:
                 logger.debug(
                     f"GhidraFunctionCPPExporter failed to decompile binary '{binary_path}' for function '{self.func_name}' at address '{function_address}' (adjusted to {ghidra_address} for Ghidra): "
                     f"Command '{e.cmd}' returned code {e.returncode}. "
-                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                    f"stderr: {e.stderr if e.stderr else 'None'} "
                     f"(output_dir={output_dir}, expected_files={output_c_file}, {output_h_file})"
                 )
                 raise RuntimeError(
                     f"Failed to decompile binary {binary_path} with GhidraFunctionCPPExporter for function at address {function_address} (adjusted to {ghidra_address} for Ghidra). "
                     f"Command '{e.cmd}' returned code {e.returncode}. "
-                    f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}"
+                    f"stderr: {e.stderr if e.stderr else 'None'}"
                 ) from e
 
             result = {}  # Main result dictionary
@@ -1603,7 +1603,7 @@ class ExebenchEvaluator:
 
     def _compile_and_run_single_test_case(
         self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, 
-        compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False 
+        compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, reexecute=False
     ) -> Dict[str, Any]:
         """Compile with the right dummy function and run a single test case.
 
@@ -1639,7 +1639,8 @@ class ExebenchEvaluator:
         run_failed = False
         compilation_errors = None
         runtime_errors = None
-
+        reexecute_failed = None
+        
         # Process each data type
         for dt in data_type if data_type != "both" else ["synthetic", "real"]:
             if dt not in self.get_available_data_types():
@@ -1695,6 +1696,10 @@ class ExebenchEvaluator:
             start_run_time = time.perf_counter()
             try:
                 output = self._run_test_case(executables[dt], test_case, run_timeout)
+                if reexecute and reexecute_failed in (False, None): 
+                    output_2 = self._run_test_case(executables[dt], test_case, run_timeout)
+                    is_same = diff_io(output, output_2) 
+                    reexecute_failed = reexecute_failed or not is_same
             except Exception as e:
                 if check:
                     raise e
@@ -1703,6 +1708,7 @@ class ExebenchEvaluator:
                     runtime_errors = f"run_failed with errors:\n{traceback.format_exc()}"
                     run_failed = True
                     continue
+                
                 
             end_run_time = time.perf_counter()
             _run_time = end_run_time - start_run_time
@@ -1727,6 +1733,7 @@ class ExebenchEvaluator:
             "run_failed": run_failed,
             "compilation_errors": compilation_errors,
             "runtime_errors": runtime_errors,
+            "reexecute_failed": reexecute_failed,
         }
 
     def _run_single_test_case_worker(self, args_tuple):
@@ -1740,7 +1747,7 @@ class ExebenchEvaluator:
             Tuple of (dt, idx, output_data) where output_data is the result from 
             _compile_and_run_single_test_case
         """
-        is_reference, dt, idx, func_def, compiler_flags, compile_timeout, run_timeout, check = args_tuple
+        is_reference, dt, idx, func_def, compiler_flags, compile_timeout, run_timeout, check, reexecute = args_tuple
         
         try:
             output_data = self._compile_and_run_single_test_case(
@@ -1752,6 +1759,7 @@ class ExebenchEvaluator:
                 compile_timeout=compile_timeout,
                 run_timeout=run_timeout,
                 check=check,
+                reexecute=reexecute,
             )
             return (dt, idx, output_data)
         except Exception as e:
@@ -1764,12 +1772,13 @@ class ExebenchEvaluator:
                 "run_failed": False,
                 "compilation_errors": f"worker_error:\n{traceback.format_exc()}",
                 "runtime_errors": None,
+                "reexecute_failed": True
             }
             return (dt, idx, error_data)
         
         
     def _get_outputs(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0, reexecute=False
     ) -> Dict[str, List[Any]]:
         """Get outputs for test cases with optional parallel execution.
 
@@ -1798,7 +1807,8 @@ class ExebenchEvaluator:
                 compiler_flags=compiler_flags,
                 compile_timeout=compile_timeout,
                 run_timeout=run_timeout,
-                check=check
+                check=check,
+                reexecute=reexecute,
             )
         else:
             # Use parallel implementation
@@ -1812,11 +1822,12 @@ class ExebenchEvaluator:
                 run_timeout=run_timeout,
                 check=check,
                 max_workers=max_workers,
-                verbose=verbose
+                verbose=verbose,
+                reexecute=reexecute,
             )
 
     def _get_outputs_sequential(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, reexecute=False
     ) -> Dict[str, List[Any]]:
         """Get outputs for test cases.
 
@@ -1844,6 +1855,7 @@ class ExebenchEvaluator:
             "pct_storage_cache_hits": 0,
             "compilation_errors": None,
             "runtime_errors": None,
+            "reexecute_failed": None,
         }
 
         # Determine which test cases to run for each data type
@@ -1877,6 +1889,7 @@ class ExebenchEvaluator:
                     compile_timeout=compile_timeout,
                     run_timeout=run_timeout,
                     check=check,
+                    reexecute=reexecute,
                 )
                 output = output_data["results"]
                 compilation_time = output_data["compilation_time"]
@@ -1891,6 +1904,7 @@ class ExebenchEvaluator:
                 results["run_failed"] = results["run_failed"] or run_failed
                 results["compilation_errors"] = results["compilation_errors"] or output_data["compilation_errors"]
                 results["runtime_errors"] = results["runtime_errors"] or output_data["runtime_errors"]
+                results["reexecute_failed"] = results["reexecute_failed"] or output_data["reexecute_failed"]
                 if dt in output:
                     dt_results[str(idx)] = output[dt]            
                     
@@ -1911,7 +1925,7 @@ class ExebenchEvaluator:
 
 
     def _get_outputs_parallel(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0, reexecute=False
     ) -> Dict[str, List[Any]]:
         """Get outputs for test cases using parallel execution.
 
@@ -1942,6 +1956,7 @@ class ExebenchEvaluator:
             "pct_storage_cache_hits": 0,
             "compilation_errors": None,
             "runtime_errors": None,
+            "reexecute_failed": None,
         }
 
         # Determine which test cases to run for each data type
@@ -1968,7 +1983,7 @@ class ExebenchEvaluator:
             # Create tasks for this data type
             for idx in indices:
                 task_args = (is_reference, dt, idx, func_def, compiler_flags, 
-                           compile_timeout, run_timeout, check)
+                           compile_timeout, run_timeout, check, reexecute)
                 tasks.append(task_args)
                 
             results["total_test_cases"] += len(indices)
@@ -2007,7 +2022,8 @@ class ExebenchEvaluator:
             results["run_failed"] = results["run_failed"] or run_failed
             results["compilation_errors"] = results["compilation_errors"] or output_data["compilation_errors"]
             results["runtime_errors"] = results["runtime_errors"] or output_data["runtime_errors"]
-                
+            results["reexecute_failed"] = results["reexecute_failed"] or output_data["reexecute_failed"]
+            
             if dt in output:
                 dt_results_dict[dt][str(idx)] = output[dt]
 
@@ -2028,7 +2044,7 @@ class ExebenchEvaluator:
         return results
 
     def get_reference_outputs(
-        self, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0
+        self, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0, reexecute=False
     ) -> Dict[str, Any]:
         """Get outputs from reference implementation.
 
@@ -2055,10 +2071,12 @@ class ExebenchEvaluator:
             check=check,
             max_workers=max_workers,
             verbose=verbose,
+            reexecute=reexecute,
         )
 
     def get_decompiled_outputs(
-        self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0
+        self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0, 
+        reexecute=False
     ) -> Dict[str, Any]:
         """Get outputs from decompiled implementation.
 
@@ -2086,7 +2104,8 @@ class ExebenchEvaluator:
             run_timeout=run_timeout,
             check=check,
             max_workers=max_workers,
-            verbose=verbose,
+            verbose=verbose,    
+            reexecute=reexecute,
         )
 
     def _run_test_case(self, executable, test_case, run_timeout=DEFAULT_RUN_TIMEOUT) -> Any:
@@ -2356,6 +2375,7 @@ class ExebenchEvaluator:
             "compilation_errors": decompiled_output["compilation_errors"],
             "runtime_errors": decompiled_output["runtime_errors"],
             "decompiled_output": decompiled_output,
+            "reexecute_failed": decompiled_output["reexecute_failed"],
             ## Let's not include the output to save space, but we could always modify if desired for feedback 
             # "reference_output": reference_output,
             # "decompiled_output": decompiled_output,
@@ -2363,7 +2383,7 @@ class ExebenchEvaluator:
         
     def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, 
                  optimize_level="-O0", compiler_flags="", data_type="both", subset_keys=None, 
-                 max_workers=None, verbose=0, skip_execution=False):
+                 max_workers=None, verbose=0, skip_execution=False, reexecute=False):
         """Evaluate decompiled function against reference implementation.
         
         Args:
@@ -2382,11 +2402,11 @@ class ExebenchEvaluator:
             if skip_execution:
                 reference_output = None
             else:
-                reference_output = self.get_reference_outputs(data_type=data_type, max_workers=max_workers, verbose=verbose)
+                reference_output = self.get_reference_outputs(data_type=data_type, max_workers=max_workers, verbose=verbose, reexecute=reexecute)
         if reference_asm is None: 
             reference_asm = self.get_disassembly(data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}")
         
-        decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}", max_workers=max_workers, verbose=verbose)
+        decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}", max_workers=max_workers, verbose=verbose, reexecute=reexecute)
         if not decompiled_output["compilation_failed"]:
             try: 
                 decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
