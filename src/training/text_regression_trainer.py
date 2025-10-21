@@ -23,9 +23,12 @@ from transformers import (
     TrainingArguments,
 )
 from torch import nn
-from torch.nn import MSELoss
-from torch.nn import CrossEntropyLoss
+from torch.nn import MSELoss, CrossEntropyLoss, BCEWithLogitsLoss
+from torch.nn.functional import softmax
+import torch
 from transformers.trainer_callback import PrinterCallback
+
+import numpy as np
 
 # from autotrain.trainers.text_regression import utils
 from autotrain.trainers.text_regression.dataset import TextRegressionDataset
@@ -78,6 +81,8 @@ class TextRegressionConfig:
     early_stopping_patience: int = 3
     early_stopping_threshold: float = 0.001
     resume_from_checkpoint: bool = False
+    metric_for_best_model: str = "eval_auroc"  # e.g., "eval_loss", "eval_f1", "eval_accuracy"
+    greater_is_better: bool = True  # True for metrics like f1/accuracy, False for loss
     
     # FSDP configuration
     use_fsdp: bool = False
@@ -101,19 +106,7 @@ import numpy as np
 from sklearn import metrics
 
 
-SINGLE_COLUMN_REGRESSION_EVAL_METRICS = (
-    "eval_loss",
-    "eval_mse",
-    "eval_mae",
-    "eval_r2",
-    "eval_rmse",
-    "eval_explained_variance",
-    "f1",
-    "precision",
-    "auroc",
-    "recall",
-    "accuracy",
-)
+
 
 def accuracy_score(labels, predictions):
     labels_binary = (labels == 1.0)
@@ -174,7 +167,14 @@ def single_column_regression_metrics(pred):
 def single_column_classification_metrics(pred):
     raw_predictions, labels = pred
     
-    predictions_binary = (raw_predictions >= 0.5).astype(int)
+    probs = softmax(torch.tensor(raw_predictions), dim=1)
+    positive_probs = probs[:, 1]
+    
+    predictions_binary = (positive_probs >= 0.5).to(torch.int32)
+    
+    # to numpy
+    predictions_binary = predictions_binary.numpy()
+    positive_probs = positive_probs.numpy()
     
     
     def safe_compute(metric_func, *args, default=-999):
@@ -192,7 +192,7 @@ def single_column_classification_metrics(pred):
         "f1": safe_compute(metrics.f1_score, labels, predictions_binary, default=0.0) if labels.sum() > 0 else 0.0,
         "precision": safe_compute(metrics.precision_score, labels, predictions_binary, default=0.0) if predictions_binary.sum() > 0 else 0.0,
         "recall": safe_compute(metrics.recall_score, labels, predictions_binary, default=0.0) if labels.sum() > 0 else 0.0,
-        "auroc": safe_compute(metrics.roc_auc_score, labels, raw_predictions, default=0.0) if len(np.unique(labels)) > 1 else 0.0,
+        "auroc": safe_compute(metrics.roc_auc_score, labels, positive_probs, default=0.0) if len(np.unique(labels)) > 1 else 0.0,
     }
     
     return pred_dict
@@ -327,6 +327,12 @@ def setup_model_and_tokenizer_classification(config: TextRegressionConfig):
         config=model_config,
         ignore_mismatched_sizes=True,
     )
+    
+    # Set pad_token_id in model config
+    if isinstance(model.config.eos_token_id, list):
+        model.config.pad_token_id = model.config.eos_token_id[0]
+    else:
+        model.config.pad_token_id = model.config.eos_token_id
 
     return model, tokenizer
     
@@ -436,9 +442,15 @@ def load_datasets(config: TextRegressionConfig, tokenizer: AutoTokenizer):
     
     if config.task == "text_classification":
     
-        train_data = train_data.map(lambda x: {"classification_label": (x[config.target_column] == 1.0).astype(int)}, num_proc=8)
-        valid_data = valid_data.map(lambda x: {"classification_label": (x[config.target_column] == 1.0).astype(int)}, num_proc=8) if valid_data is not None else None
+        train_data = train_data.map(lambda x: {"classification_label": int(x[config.target_column] == 1.0)}, num_proc=8)
+        valid_data = valid_data.map(lambda x: {"classification_label": int(x[config.target_column] == 1.0)}, num_proc=8) if valid_data is not None else None
         config.target_column = "classification_label"
+        # mean_number_of_true = np.mean(train_data["classification_label"])
+        # logger.info(f"Mean number of true labels in training data: {mean_number_of_true}")
+        # logger.info(f"Mean number of false labels in training data: {1 - mean_number_of_true}")
+        # mean_number_of_true = np.mean(valid_data["classification_label"]) if valid_data is not None else None
+        # logger.info(f"Mean number of true labels in validation data: {mean_number_of_true}")
+        # logger.info(f"Mean number of false labels in validation data: {1 - mean_number_of_true}")
     
     # If no validation data but we want to evaluate, create a validation split
     if valid_data is None and config.valid_split is not None:
@@ -504,7 +516,8 @@ class RegressionTrainer(Trainer):
         # import pdb; pdb.set_trace()
         outputs = model(**inputs)
         logits = outputs.get('logits')
-        loss_fct = MSELoss()
+        # loss_fct = MSELoss()
+        loss_fct = BCEWithLogitsLoss()
         # import pdb; pdb.set_trace()
         # print(f"logits: {logits.shape}, labels: {labels.shape}")
         # print(f"logits: {logits}, labels: {labels}")
@@ -555,6 +568,14 @@ def create_training_arguments(config: TextRegressionConfig, has_validation: bool
         "use_liger_kernel": config.use_liger_kernel,
         # "compute_metrics": utils.single_column_regression_metrics,
     }
+    
+    # Add metric selection for best model if specified
+    if has_validation and config.metric_for_best_model is not None:
+        args_dict["metric_for_best_model"] = config.metric_for_best_model
+        if config.greater_is_better is not None:
+            args_dict["greater_is_better"] = config.greater_is_better
+        logger.info(f"Best model will be selected based on: {config.metric_for_best_model} "
+                   f"(greater_is_better={config.greater_is_better})")
     
     # Set mixed precision
     if config.mixed_precision == "fp16":
