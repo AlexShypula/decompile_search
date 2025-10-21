@@ -19,6 +19,7 @@ import joblib
 from tqdm import tqdm
 import functools
 import copy
+from datasets import Dataset
 
 # DECOMPILE_BINARY_FLAGS = ["-O0", "-O2"]
 # DECOMPILE_STRIP_BINARY_FLAGS = [] ## CURRENTLY NOT DECOMPILING STRIPPED BINARIES
@@ -85,6 +86,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
         "reference_output_success": False,
         "reference_output_error": None,
         "reference_output": None,
+        "reexecute_success": False,
     })
     # Prepopulate per-optimization-level fields
     for opt in ["-O0", "-O1", "-O2", "-O3"]:
@@ -231,7 +233,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
         if get_reference_outputs:
             try:
                 start_time = time.perf_counter()
-                reference_outputs = ee.get_reference_outputs(compiler_flags="-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe", check=True)
+                reference_outputs = ee.get_reference_outputs(compiler_flags="-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe", check=True, reexecute=True)
                 end_time = time.perf_counter()
                 all_results["reference_output_total_time"] = end_time - start_time
                 compilation_time = reference_outputs.get("compilation_time", 0)
@@ -240,7 +242,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
                 all_results["reference_output_run_time"] = run_time
                 all_results["reference_output"] = reference_outputs
                 all_results["reference_output_success"] = True
-                logger.debug(f"Reference outputs succeeded for {all_results['fname']}")
+                all_results["reexecute_success"] = not reference_outputs.get("reexecute_failed", True)
             except Exception as e:
                 all_results["reference_output_error"] = str(e)
                 logger.debug(f"Reference outputs failed for {all_results['fname']}: {e}")
@@ -252,6 +254,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
             all_results["reference_output_compilation_time"] = 0
             all_results["reference_output_run_time"] = 0
             all_results["reference_output"] = None
+            all_results["reexecute_success"] = False
         # For compile_for_decompile, require all compile_for_decompile_success_{opt} for all 4 flags
         all_compile_success = all(all_results.get(f"compile_for_decompile_success_{opt}", False) for opt in ["-O0", "-O1", "-O2", "-O3"])
         normal_disassembly_success = all(all_results.get(f"disassembly_success_{opt}", False) for opt in ["-O0", "-O1", "-O2", "-O3"])
@@ -264,6 +267,7 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
         strip_disassembly_success = all(all_results.get(f"strip_disassembly_success_{opt}", False) for opt in ["-O0", "-O1", "-O2", "-O3"])
         strip_decompile_success = all(all_results.get(f"strip_decompile_success_{opt}", False) for opt in strip_decompile_opt_flags) if strip_decompile_opt_flags else True
         reference_output_success = all_results.get("reference_output_success", False)
+        reexecute_success = all_results.get("reexecute_success", False)
         
         all_results["all_compile_for_decompile"] = all_compile_success
         all_results["all_decompile"] = normal_decompile_success
@@ -288,6 +292,8 @@ def process_single_row(row_data, decompile_opt_flags, strip_decompile_opt_flags,
             strip_decompile_success,
             strip_disassembly_success,
         ])
+        if get_reference_outputs:
+            all_results["overall_success"] = all_results["overall_success"] and reference_output_success and reexecute_success 
         return all_results
     except Exception as e:
         logger.error(f"Unexpected error processing row {idx}: {e}")
@@ -542,18 +548,37 @@ def main():
     if split == "train_synth_rich_io":
         orig_results = pd.read_json("/workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/results_asm_compile_caching_no_strip.jsonl", lines=True)
         df_no_space = orig_results[orig_results["reference_output_error"].apply(check_no_space)]
-        paths_no_space = set(df_no_space["path"])
-        logging.info(f"Number of samples with no space: {len(paths_no_space)}")
+        remaining_results = orig_results[~orig_results["reference_output_error"].apply(check_no_space)]
+        logging.info(f"Number of samples with no space: {len(df_no_space)}")
+        logging.info(f"Number of samples previously processed: {len(remaining_results)}")
+        keys = []
+        keys_set = set()
+        pbar = tqdm(total=len(df_no_space), desc="Processing samples")
+        for _, row in df_no_space.iterrows():
+            func_def = row["func_def"]
+            row_index = row["row_index"]
+            path = row["path"]
+            key = (func_def, row_index, path)
+            keys.append(key)
+            keys_set.add(key)
+            pbar.update(1)
+        pbar.close()
+        
         orig_len = len(dataset)
-        dataset = dataset.filter(lambda x: x["path"] in paths_no_space)
-        # assert len(dataset) == len(orig_len)
-        dataset_paths = set(dataset["path"])
-        assert all(path in dataset_paths for path in paths_no_space)
-        logger.info(f"Filtered out {orig_len - len(dataset)} samples from {orig_len} samples")
-        logging.info(f"Left with {len(dataset)} samples")
-        del orig_results
-        del df_no_space
-        del paths_no_space
+        new_dataset = []
+        pbar = tqdm(total=len(dataset), desc="Processing samples")
+        for i, row in enumerate(dataset):
+            func_def = row["func_def"]
+            path = row["path"]
+            key = (func_def, i, path)
+            if key in keys_set:
+                new_dataset.append(row)
+            pbar.update(1)
+        pbar.close()
+        dataset = Dataset.from_list(new_dataset)
+        if not len(new_dataset) + len(remaining_results) == orig_len:
+            logging.critical(f"Number of samples in new dataset ({len(new_dataset)}) + number of samples previously processed ({len(remaining_results)}) does not equal original length ({orig_len})")
+            raise ValueError("Number of samples in new dataset + number of samples in orig_results does not equal original length")
     
     # Shuffle the dataset if requested
     seed = 42
@@ -596,13 +621,20 @@ def main():
             strip_decompile_opt_flags=args.strip_decompile_opt_flags, 
             get_reference_outputs=args.get_reference_outputs
             )
-        with tqdm_joblib(tqdm(total=len(data_to_process), desc="Processing samples", file=sys.stderr)) as pbar, \
+        n_success = 0 
+        n_processed = 0
+        with tqdm_joblib(tqdm(total=len(data_to_process), desc=f"Processing samples (success: {n_success}, processed: {n_processed})", file=sys.stderr)) as pbar, \
              open(jsonl_file, "a") as fout:
-            for result in Parallel(n_jobs=args.num_proc, prefer="threads", return_as="generator_unordered")(delayed(_process_single_row)(row) for row in data_to_process):
+            # for result in Parallel(n_jobs=args.num_proc, prefer="threads", return_as="generator_unordered")(delayed(_process_single_row)(row) for row in data_to_process):
+            for result in Parallel(n_jobs=args.num_proc, prefer="processes", return_as="generator_unordered")(delayed(_process_single_row)(row) for row in data_to_process):
                 if result is not None:
                     fout.write(json.dumps(result) + "\n")
                 # Extra flush for visibility
                 sys.stderr.flush()
+                n_processed += 1
+                if result.get("overall_success", False):
+                    n_success += 1
+                pbar.set_description(f"Processing samples (success: {n_success}, processed: {n_processed}) pct: {n_success / n_processed * 100:.2f}%")
         print(f"\nProcessing completed!", file=sys.stderr)
 
     # Post-processing: read results.jsonl line by line and write to successful/failed files
