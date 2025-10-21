@@ -6,10 +6,11 @@ from scripts.evaluator import tqdm_joblib
 from scripts.create_training_pairs import extract_input_data
 from src.models.vllm_sampler import VLLMSampler, VLLMSamplerClientServer, VLLMSamplerServerClone
 from src.utils.reward_func import reward_func
-from src.utils.prompt import edit_create_prompt, extract_c_function
+from src.utils.prompt import edit_create_prompt, extract_c_function, asm_diff_prompt
 from src.utils.exebench import ExebenchEvaluator, extract_compilation_error
 # Add after line 23 in search.py
 from src.visualization.fixed_simple_tracker import create_fixed_tracker, track_completed_rows
+from transformers import AutoTokenizer, pipeline
 import copy
 import os
 import sys
@@ -123,6 +124,15 @@ class SearchConfig:
     enable_visualization: bool = True
     viz_save_full_code: bool = True
     
+    ## verifier parameters
+    use_verifier: bool = False
+    verifier_base_model_name: str = "meta-llama/Llama-3.1-8B"
+    verifier_model_name: str = "alexshypula/decompile-search-verifier"
+    verifier_device: int = "0"
+    verifier_threshold: float = 0.5
+    
+    sort_results_on_reward: bool = True
+    
     
     
 def filter_success_row(row, results_column_name, early_stop_strategy):
@@ -142,7 +152,7 @@ def filter_successful_rows(df, results_column_name, early_stop_strategy):
     return successful_rows, unsuccessful_rows
 
 
-def debug_log_step(row, iteration: int):
+def debug_log_step(row, iteration: int, cfg: SearchConfig):
     logger = logging.getLogger(__name__)
     logger.debug("-"*100)
     logger.debug(f"{'*'*20} Iteration {iteration} of editing {'*'*20}")
@@ -166,6 +176,7 @@ def debug_log_step(row, iteration: int):
     min_compilation_errors = np.min([result["compilation_failed"] for result in row[f'edit_results_{iteration}'].values()])
     min_runtime_errors = np.min([result["run_failed"] for result in row[f'edit_results_{iteration}'].values()])
     
+    
     logger.debug(f"Mean io_correct: {mean_io_correct}")
     logger.debug(f"Mean io_percentage: {mean_io_percentage}")
     logger.debug(f"Mean asm_dist: {mean_asm_dist}")
@@ -179,6 +190,14 @@ def debug_log_step(row, iteration: int):
     logger.debug(f"Min compilation_errors: {min_compilation_errors}")
     logger.debug(f"Min runtime_errors: {min_runtime_errors}")
     
+    if cfg.use_verifier:
+        mean_verifier_score = np.mean([result["verifier_score"] for result in row[f'edit_results_{iteration}'].values()])
+        max_verifier_score = np.max([result["verifier_score"] for result in row[f'edit_results_{iteration}'].values()])
+        min_verifier_score = np.min([result["verifier_score"] for result in row[f'edit_results_{iteration}'].values()])
+        logger.debug(f"Mean verifier_score: {mean_verifier_score}")
+        logger.debug(f"Max verifier_score: {max_verifier_score}")
+        logger.debug(f"Min verifier_score: {min_verifier_score}")
+    
     
 def reward_func_wrapper(result_dict: dict, cfg: SearchConfig, learned_c_weight: float = np.nan):
     result_dict_copy = copy.deepcopy(result_dict)
@@ -187,12 +206,21 @@ def reward_func_wrapper(result_dict: dict, cfg: SearchConfig, learned_c_weight: 
         c_weight = cfg.learned_c_weight
     else:
         c_weight = cfg.c_weight
+        
+    if cfg.use_verifier:
+        result_dict_copy["io_percentage"] = result_dict_copy.get("verifier_score", 0.0) * 100.0
+        result_dict_copy["io_correct"] = result_dict_copy.get("verifier_score", 0.0) >= cfg.verifier_threshold
     
     return reward_func(result_dict_copy, cfg.compilation_weight, cfg.io_percentage_weight, cfg.io_correct_weight, cfg.asm_weight, c_weight, cfg.logspace)
     
-    
+def get_verifier_score(reference_asm, decompiled_asm, verifier_pipe):
+    if decompiled_asm is None or decompiled_asm == "":
+        return 0.0
+    prompt = asm_diff_prompt(reference_asm, decompiled_asm, use_diff=False)
+    output = verifier_pipe(prompt)
+    return output[0]["score"]
 
-def edit_process_row(row, cfg, llm, iteration: int, override_client = None):
+def edit_process_row(row, cfg, llm, iteration: int, override_client = None, verifier_pipe = None):
     logger = logging.getLogger(__name__)
     function_name = row.get('fname', 'unknown')
     ### get the results 
@@ -223,8 +251,7 @@ def edit_process_row(row, cfg, llm, iteration: int, override_client = None):
         graded_results.append((generation, result, reward))
         
     row[f"edit_step_rewards_{iteration-1}"] = [r[2] for r in graded_results]
-        
-    ## sort the results based on reward 
+
     graded_results.sort(key=lambda x: x[2], reverse=True)
     
     ## prune the results based on the beam width 
@@ -303,6 +330,8 @@ def edit_process_row(row, cfg, llm, iteration: int, override_client = None):
         idx_result["reference_func_asm"] = eval_result["reference_func_asm"]
         idx_result["generated_func_asm"] = eval_result["decompiled_func_asm"]
         idx_result["reference_func"] = eval_result["reference_func"]
+        if cfg.use_verifier and verifier_pipe is not None:
+            idx_result["verifier_score"] = get_verifier_score(reference_asm, eval_result["decompiled_func_asm"], verifier_pipe)
         # we chould make the next one generated_func but in case we break downstream
         idx_result["decompiled_func"] = eval_result["decompiled_func"]
         idx_result["compilation_errors"] = extract_compilation_error(eval_result["compilation_errors"])
@@ -321,7 +350,7 @@ def edit_process_row(row, cfg, llm, iteration: int, override_client = None):
     row[f"edit_step_successful_{iteration}"] = filter_success_row(row, results_column_name, cfg.early_stop_strategy)
     
     if cfg.debug:
-        debug_log_step(row, iteration)
+        debug_log_step(row, iteration, cfg)
 
     ee.clear_cache()
     ## return the results 
@@ -354,6 +383,15 @@ def summarize_row(row, cfg):
         # Add initial generations count
         initial_count = len(row.get(cfg.results_column_name, {}))
         max_total_generations += initial_count
+        
+    ## re-sort results based on the reward func if in cfg 
+    if cfg.sort_results_on_reward: 
+        scored_results = []
+        for result in all_results.values():
+            reward = reward_func_wrapper(result, cfg)
+            scored_results.append((result, reward))
+        scored_results.sort(key=lambda x: x[1], reverse=True)
+        all_results = {i: result for i, (result, _) in enumerate(scored_results)}
     
     return all_results, max_total_generations
 
@@ -568,7 +606,13 @@ def make_llm(cfg, sampler_class):
     return llm
 
 
-def iteratively_edit_process_row(row, cfg, llm): 
+def make_verifier_pipe(cfg):
+    tokenizer = AutoTokenizer.from_pretrained(cfg.verifier_base_model_name)
+    pipe = pipeline("text-classification", model=cfg.verifier_model_name, tokenizer=tokenizer, device=cfg.verifier_device)
+    return pipe
+
+
+def iteratively_edit_process_row(row, cfg, llm, verifier_pipe = None): 
     
     
     if llm is None:
@@ -578,7 +622,7 @@ def iteratively_edit_process_row(row, cfg, llm):
     # _override_client = llm.make_client() if isinstance(llm, VLLMSamplerClientServer) else None
 
     for i in range(1, cfg.search_depth + 1):
-        row = edit_process_row(row, cfg, llm, i)
+        row = edit_process_row(row, cfg, llm, i, verifier_pipe = verifier_pipe)
         if row[f"edit_step_successful_{i}"]:
             break
     
@@ -770,6 +814,8 @@ def main():
             
     edit_llm = make_llm(cfg, SamplerClass)
     
+    verifier_pipe = make_verifier_pipe(cfg) if cfg.use_verifier else None
+    
     if cfg.parallel_row_processing_workers > 1:
         setattr(cfg, "port", edit_llm.port)
     
@@ -797,7 +843,7 @@ def main():
     # with tqdm_joblib(tqdm(total=n_unsuccessful_rows, desc=desc, position=0, leave=True)) as progress_bar:
         for edited_row in Parallel(n_jobs=cfg.parallel_row_processing_workers, prefer="threads", return_as="generator_unordered")(
         # for edited_row in Parallel(n_jobs=cfg.parallel_row_processing_workers, return_as="generator_unordered", verbose=10)(
-            delayed(iteratively_edit_process_row)(row, cfg, _edit_llm) for row in unsuccessful_rows.to_dict('records')
+            delayed(iteratively_edit_process_row)(row, cfg, _edit_llm, verifier_pipe) for row in unsuccessful_rows.to_dict('records')
         ):
             
             

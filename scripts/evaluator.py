@@ -77,8 +77,9 @@ class EvalConfig:
     n_jobs: int = 4
     shuffle: bool = False
     save_filtered_results: bool = False
-    save_cache: bool = False
     store_decompiled_output: bool = False
+    save_cache: bool = False
+    c: bool = False
     
 def process_row(row, args: EvalConfig):
     reference_output = row.get("reference_output")
@@ -132,6 +133,8 @@ def process_row(row, args: EvalConfig):
             idx_result["runtime_errors"] = eval_result.get("runtime_errors")
             if args.store_decompiled_output:
                 idx_result["decompiled_output"] = eval_result.get("decompiled_output")
+                # Assert that we're actually storing the decompiled_output
+                assert "decompiled_output" in idx_result, f"decompiled_output not stored in idx_result for {row.get('fname', 'unknown')}"
             ## Let's not include the output to save space, but we could always modify if desired for feedback
             # idx_result["reference_output"] = eval_result.get("reference_output")
             # idx_result["decompiled_output"] = eval_result.get("decompiled_output")
@@ -311,7 +314,7 @@ save_filtered_results: false
     logger.info("Starting parallel evaluation...")
     with tqdm_joblib(tqdm(total=len(rows), desc="Evaluating rows")) as progress_bar:
         # all_results = Parallel(n_jobs=args.n_jobs, prefer="threads", return_as="generator")(
-            all_results = Parallel(n_jobs=args.n_jobs, prefer="threads")(
+            all_results = Parallel(n_jobs=args.n_jobs, prefer="processes")(
             delayed(process_row)(row, args) for row in rows
         )
         
