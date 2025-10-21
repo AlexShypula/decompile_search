@@ -1,3 +1,4 @@
+# from unsloth import FastLanguageModel
 import torch
 import yaml
 import os
@@ -16,6 +17,10 @@ import logging
 from pathlib import Path
 from abc import ABC, abstractmethod
 import dotenv
+from peft import LoraConfig, PeftModel, get_peft_model
+from joblib import Parallel, delayed
+from tqdm import tqdm
+import hashlib
 
 
 
@@ -51,12 +56,13 @@ class BaseTrainingConfig:
     
     # Training parameters
     num_train_epochs: int = 3
-    per_device_train_batch_size: int = 2
-    gradient_accumulation_steps: int = 8
+    per_device_train_batch_size: int = 1
+    gradient_accumulation_steps: int = 2
     learning_rate: float = 2e-5
     warmup_steps: int = 100
     logging_steps: int = 10
     save_steps: int = 500
+    per_device_eval_batch_size: int = 2
     
     # Optimization
     fp16: bool = False
@@ -86,6 +92,16 @@ class BaseTrainingConfig:
     wandb_tags: Optional[List[str]] = None
     wandb_notes: Optional[str] = None
     wandb_group: Optional[str] = None
+    
+    # LoRA configuration
+    use_lora: bool = False
+    lora_rank: int = 128
+    lora_alpha: int = 128
+    lora_dropout: float = 0.0
+    # target_modules: Optional[List[str]] = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+    # default factory is to use all modules
+    target_modules: Optional[List[str]] = field(default_factory=lambda: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"])
+    
 
 
 @dataclass
@@ -107,7 +123,7 @@ class SFTConfig(BaseTrainingConfig):
 
 
 @dataclass 
-class DPOConfig(BaseTrainingConfig):
+class DPOTrainingConfig(BaseTrainingConfig):
     # Model configuration specific to DPO
     sft_model_path: str = "meta-llama/Llama-3.2-1B-Instruct"
     
@@ -129,6 +145,7 @@ class DPOConfig(BaseTrainingConfig):
     num_train_epochs: int = 1
     per_device_train_batch_size: int = 1
     gradient_accumulation_steps: int = 4
+    per_device_eval_batch_size: int = 1
     warmup_steps: int = 50
     save_steps: int = 250
 
@@ -175,7 +192,7 @@ class BaseTrainerWrapper(ABC):
             assert torch.cuda.is_available(), "CUDA is not available"
             n_devices = len(self.config.cuda_visible_devices.split(","))
             num_gpus = torch.cuda.device_count()
-            assert n_devices == num_gpus, f"Number of devices ({n_devices}) does not match number of GPUs ({num_gpus})"
+            assert n_devices <= num_gpus, f"Number of devices ({n_devices}) does not match number of GPUs ({num_gpus})"
             logger.info(f"Using {n_devices} GPU(s)")
         
         # # Log CUDA availability and device info
@@ -254,8 +271,23 @@ class BaseTrainerWrapper(ABC):
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
     
-    def _load_model(self, model_path: str):
+    def _load_model(self, model_path: str): 
         """Load model with common configuration"""
+        # if self.config.use_lora:
+        #     model, tokenizer = FastLanguageModel.from_pretrained(
+        #         model_path,
+        #         max_seq_length=self.config.max_seq_length,
+        #         torch_dtype=self._get_torch_dtype(),
+        #         trust_remote_code=self.config.trust_remote_code,
+        #         # attn_implementation="flash_attention_2",
+        #     )
+        #     model = FastLanguageModel.get_peft_model(model,
+        #         r=self.config.lora_rank,
+        #         lora_alpha=self.config.lora_alpha,
+        #         lora_dropout=self.config.lora_dropout,
+        #         target_modules=self.config.target_modules,
+        #     )
+        # else:
         model = AutoModelForCausalLM.from_pretrained(
             model_path,
             torch_dtype=self._get_torch_dtype(),
@@ -265,6 +297,15 @@ class BaseTrainerWrapper(ABC):
             )
         # model = torch.compile(model)
         return model
+    
+    def _make_filtered_dataset_name(self, split: str):
+        if isinstance(self.config.input_jsonl, str):
+            _input_jsonl = self.config.input_jsonl
+        else:
+            _input_jsonl = self.config.input_jsonl[0]
+            hsh = hashlib.sha256(" ".join(self.config.input_jsonl).encode()).hexdigest()[:24]
+            split += f"_{hsh}"
+        return os.path.join(os.path.dirname(_input_jsonl), os.path.basename(_input_jsonl).replace(".jsonl", f"_{self.config.max_input_length}_{split}_{self.config.limit_dataset_size}.jsonl"))
     
     def _load_raw_dataset(self):
         """Load raw dataset from JSONL files"""
@@ -337,21 +378,22 @@ class BaseTrainerWrapper(ABC):
         """Create base training arguments common to all trainers"""
         args = {
             "output_dir": self.config.output_directory,
-            "num_train_epochs": self.config.num_train_epochs,
-            "per_device_train_batch_size": self.config.per_device_train_batch_size,
-            "gradient_accumulation_steps": self.config.gradient_accumulation_steps,
-            "learning_rate": self.config.learning_rate,
-            "warmup_steps": self.config.warmup_steps,
-            "logging_steps": self.config.logging_steps,
-            "save_steps": self.config.save_steps,
-            "fp16": self.config.fp16,
-            "bf16": self.config.bf16,
-            "use_liger_kernel": self.config.use_liger_kernel,
+            "num_train_epochs": float(self.config.num_train_epochs),
+            "per_device_train_batch_size": int(self.config.per_device_train_batch_size),
+            "gradient_accumulation_steps": int(self.config.gradient_accumulation_steps),
+            "learning_rate": float(self.config.learning_rate),
+            "warmup_steps": int(self.config.warmup_steps),
+            "logging_steps": int(self.config.logging_steps),
+            "save_steps": int(self.config.save_steps),
+            "fp16": bool(self.config.fp16),
+            "bf16": bool(self.config.bf16),
+            "use_liger_kernel": bool(self.config.use_liger_kernel),
+            "per_device_eval_batch_size": int(self.config.per_device_eval_batch_size),
             # "gradient_checkpointing": self.config.gradient_checkpointing,
-            "dataloader_pin_memory": self.config.dataloader_pin_memory,
-            "seed": self.config.seed,
+            "dataloader_pin_memory": bool(self.config.dataloader_pin_memory),
+            "seed": int(self.config.seed),
             "report_to": [self.config.report_to],
-            "save_total_limit": self.config.save_total_limit,
+            "save_total_limit": int(self.config.save_total_limit) if self.config.save_total_limit is not None else None,
             "fsdp": ["full_shard", "auto_wrap", "activation_checkpointing"],
             # "fsdp_config": {
             #     "fsdp_min_num_params": 1e8,  # Shard layers with >100M params
@@ -423,17 +465,41 @@ class BaseTrainerWrapper(ABC):
         
         # Filter datasets before creating trainer
         if self.config.filter_example_on_length:
-            logger.info(f"Filtering datasets based on length limits...")
-            original_train_size = len(train_dataset)
-            train_dataset = train_dataset.filter(self.filter_example_on_length, num_proc=8)
-            filtered_train_size = len(train_dataset)
-            logger.info(f"Train dataset: {original_train_size} -> {filtered_train_size} examples after filtering")
-        
-            if eval_dataset is not None:
-                original_eval_size = len(eval_dataset)
-                eval_dataset = eval_dataset.filter(self.filter_example_on_length)
-                filtered_eval_size = len(eval_dataset)
-                logger.info(f"Eval dataset: {original_eval_size} -> {filtered_eval_size} examples after filtering")
+            train_filtered_path = self._make_filtered_dataset_name("train")
+            val_filtered_path = self._make_filtered_dataset_name("val")
+            
+            # Check if cached filtered datasets exist
+            if os.path.exists(train_filtered_path) and (eval_dataset is None or os.path.exists(val_filtered_path)):
+                logger.info(f"Loading filtered datasets from cache...")
+                train_dataset = load_dataset("json", data_files=train_filtered_path, split="train")
+                logger.info(f"Loaded cached train dataset: {len(train_dataset)} examples")
+                
+                if eval_dataset is not None:
+                    eval_dataset = load_dataset("json", data_files=val_filtered_path, split="train")
+                    logger.info(f"Loaded cached eval dataset: {len(eval_dataset)} examples")
+            else:
+                # Filter and save datasets
+                logger.info(f"Filtering datasets based on length limits...")
+                original_train_size = len(train_dataset)
+                # train_dataset = train_dataset.filter(self.filter_example_on_length)
+                # train_dataset = self.parallel_manually_filter_dataset(train_dataset)
+                train_dataset = self.manually_filter_dataset(train_dataset)
+                # if os.environ.get('LOCAL_RANK', 0) == 0:
+                train_dataset.to_json(train_filtered_path)
+                filtered_train_size = len(train_dataset)
+                logger.info(f"Train dataset: {original_train_size} -> {filtered_train_size} examples after filtering")
+                logger.info(f"Saved filtered train dataset to: {train_filtered_path}")
+            
+                if eval_dataset is not None:
+                    original_eval_size = len(eval_dataset)
+                    # eval_dataset = eval_dataset.filter(self.filter_example_on_length)
+                    # eval_dataset = self.parallel_manually_filter_dataset(eval_dataset)
+                    eval_dataset = self.manually_filter_dataset(eval_dataset)
+                    # if os.environ.get('LOCAL_RANK', 0) == 0:
+                    eval_dataset.to_json(val_filtered_path)
+                    filtered_eval_size = len(eval_dataset)
+                    logger.info(f"Eval dataset: {original_eval_size} -> {filtered_eval_size} examples after filtering")
+                    logger.info(f"Saved filtered eval dataset to: {val_filtered_path}")
         
         self.create_trainer(train_dataset, eval_dataset)
         self.trainer.train(resume_from_checkpoint=resume_from_checkpoint)
@@ -459,6 +525,18 @@ class SFTTrainerWrapper(BaseTrainerWrapper):
         self._setup_tokenizer(self.config.model_name_or_path)
         self.model = self._load_model(self.config.model_name_or_path)
         
+        if self.config.use_lora:
+            lora_config = LoraConfig(
+                task_type="CAUSAL_LM",
+                r=self.config.lora_rank,
+                lora_alpha=self.config.lora_alpha,
+                lora_dropout=self.config.lora_dropout,
+                bias="none",
+                target_modules=self.config.target_modules,
+            )
+            self.model = get_peft_model(self.model, lora_config)
+        
+        
     def load_dataset(self):
         dataset = self._load_raw_dataset()
         
@@ -476,25 +554,49 @@ class SFTTrainerWrapper(BaseTrainerWrapper):
         train_dataset, eval_dataset = self._split_dataset(dataset)
         
         # Validate validation dataset columns if it exists
-        if eval_dataset is not None and self.config.validation_jsonl is not None:
+        if eval_dataset is not None:
             missing_cols = [col for col in required_cols if col not in eval_dataset.column_names]
             if missing_cols:
                 raise ValueError(f"Missing required columns in validation dataset: {missing_cols}")
                 
         return train_dataset, eval_dataset
     
+    def manually_filter_dataset(self, dataset):
+        new_rows = []
+        for example in tqdm(dataset):
+            if self.filter_example_on_length(example):
+                new_rows.append(example)
+        new_dataset = Dataset.from_list(new_rows)
+        return new_dataset
+    
+    def filter_example_on_length_parallel_wrapper(self, example):
+        return self.filter_example_on_length(example), example
+    
+    def parallel_manually_filter_dataset(self, dataset):
+        new_rows = []
+        for result in Parallel(n_jobs=8)(delayed(self.filter_example_on_length_parallel_wrapper)(example) for example in dataset):
+            if result[0]:
+                new_rows.append(result[1])
+        new_dataset = Dataset.from_list(new_rows)
+        return new_dataset
+    
     def filter_example_on_length(self, example):
         prompt = example[self.config.prompt_column]
         completion = example[self.config.completion_column]
         
         # Tokenize with add_special_tokens=True to match training behavior
+        # Use return_tensors=None to avoid keeping tensors in memory
         tokenized_prompt = self.tokenizer.encode(prompt, add_special_tokens=True)
         tokenized_completion = self.tokenizer.encode(completion, add_special_tokens=True)
         
-        if len(tokenized_prompt) <= self.config.max_input_length and len(tokenized_completion) <= self.config.max_output_length:
-            return True
-        else:
-            return False
+        # Check lengths and return result immediately
+        prompt_ok = len(tokenized_prompt) <= self.config.max_input_length
+        completion_ok = len(tokenized_completion) <= self.config.max_output_length
+        
+        # Clear references to help garbage collection
+        del tokenized_prompt, tokenized_completion
+        
+        return prompt_ok and completion_ok
     
     def create_trainer(self, train_dataset, eval_dataset=None):
         training_args_dict = self._create_base_training_args()
@@ -527,7 +629,7 @@ class SFTTrainerWrapper(BaseTrainerWrapper):
 
 
 class DPOTrainerWrapper(BaseTrainerWrapper):
-    def __init__(self, config: DPOConfig):
+    def __init__(self, config: DPOTrainingConfig):
         super().__init__(config)
         self.ref_model = None
         
@@ -540,6 +642,10 @@ class DPOTrainerWrapper(BaseTrainerWrapper):
         
     def load_dataset(self):
         dataset = self._load_raw_dataset()
+        
+        if self.config.limit_dataset_size is not None:
+            dataset = dataset.shuffle(seed=42)
+            dataset = dataset.select(range(self.config.limit_dataset_size))
         
         # Validate required columns
         required_cols = [
@@ -554,7 +660,7 @@ class DPOTrainerWrapper(BaseTrainerWrapper):
         train_dataset, eval_dataset = self._split_dataset(dataset)
         
         # Validate validation dataset columns if it exists
-        if eval_dataset is not None and self.config.validation_jsonl is not None:
+        if eval_dataset is not None:
             missing_cols = [col for col in required_cols if col not in eval_dataset.column_names]
             if missing_cols:
                 raise ValueError(f"Missing required columns in validation dataset: {missing_cols}")
@@ -585,14 +691,17 @@ class DPOTrainerWrapper(BaseTrainerWrapper):
         # Add DPO-specific arguments
         training_args_dict["remove_unused_columns"] = self.config.remove_unused_columns
         
-        # Create DPOConfig which extends TrainingArguments
-        dpo_config = DPOConfig(
+        # Import TRL's DPOConfig with alias to avoid confusion
+        from trl import DPOConfig as TRLDPOConfig
+        
+        # Create DPOConfig with training args and DPO-specific parameters
+        dpo_config = TRLDPOConfig(
             **training_args_dict,
-            beta=self.config.beta,
-            loss_type=self.config.loss_type,
-            max_length=self.config.max_length,
-            max_completion_length=self.config.max_target_length,  # Use max_completion_length instead of max_target_length
-            max_prompt_length=self.config.max_prompt_length,
+            beta=float(self.config.beta),
+            loss_type=[self.config.loss_type],  # loss_type expects a list
+            max_length=int(self.config.max_length) if self.config.max_length is not None else None,
+            max_completion_length=int(self.config.max_target_length) if self.config.max_target_length is not None else None,
+            max_prompt_length=int(self.config.max_prompt_length) if self.config.max_prompt_length is not None else None,
         )
         
         self.trainer = DPOTrainer(
@@ -601,10 +710,7 @@ class DPOTrainerWrapper(BaseTrainerWrapper):
             args=dpo_config,
             train_dataset=train_dataset,
             eval_dataset=eval_dataset,
-            tokenizer=self.tokenizer,
-            prompt_column=self.config.prompt_column,
-            chosen_column=self.config.chosen_column,
-            rejected_column=self.config.rejected_column,
+            processing_class=self.tokenizer,
         )
 
 
@@ -701,7 +807,7 @@ def main():
     
     trainer_classes = {
         "sft": (SFTConfig, SFTTrainerWrapper),
-        "dpo": (DPOConfig, DPOTrainerWrapper),
+        "dpo": (DPOTrainingConfig, DPOTrainerWrapper),
         "grpo": (GRPOConfig, GRPOTrainerWrapper),
     }
     
