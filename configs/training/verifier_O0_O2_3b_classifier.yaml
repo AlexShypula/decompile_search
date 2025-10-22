@@ -1,0 +1,73 @@
+# Simple verifier training configuration
+# Uses the exact paths from your notebook
+
+task: text_regression
+# base_model: meta-llama/Llama-3.2-3B
+base_model: meta-llama/Llama-3.2-3B-Instruct
+project_name: verifier-O0-O2
+
+# Data configuration
+data:
+  # Training files (combine O0 and O2)
+  path: 
+    - /workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O2_reeval/training_pairs_out_fixed_compilation_errors_canon_asm_O2/asm_diff_asm_diff.jsonl
+    - /workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O0_reeval/training_pairs_out_fixed_compilation_errors_canon_asm_O0/asm_diff_asm_diff.jsonl
+  
+  # Validation files (separate O0 and O2 validation)
+  validation_path:
+    - /workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n32_ghidra_O0/valid_pairs_out/asm_diff_asm_diff.jsonl
+    - /workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n32_ghidra_O2/valid_pairs_out/asm_diff_asm_diff.jsonl
+  
+  output_dir: /workspaces/decompile_search/data/models/verifier/O0_O2_3b_classifier_v2
+
+  # Column mapping
+  column_mapping:
+    text_column: text
+    target_column: target
+
+# Training parameters
+params:
+  max_seq_length: 3072
+  # max_seq_length: 4096
+  # max_seq_length: 1024
+  # max_seq_length: 2560
+  # max_seq_length: 2048
+  epochs: 5
+  batch_size: 2
+  lr: 1e-5
+  optimizer: adamw_torch
+  scheduler: linear
+  gradient_accumulation: 16
+  # gradient_accumulation: 11
+  # mixed_precision: fp16
+  mixed_precision: bf16
+  warmup_ratio: 0.15
+  limit_train_size: null
+  limit_val_size: 1500
+  dataloader_pin_memory: false
+  use_liger_kernel: false
+  max_grad_norm: 1.0
+  task: text_classification
+  
+  # Checkpointing
+  eval_strategy: steps
+  eval_steps: 50
+  checkpointing_steps: 50
+  save_total_limit: 2
+  
+  # FSDP for multi-GPU
+  use_fsdp: true
+  resume_from_checkpoint: false
+  # use_fsdp: false
+  
+  # Logging
+  logging_steps: 5
+
+# Wandb for now
+report_to: wandb
+wandb_project: decompile-search
+wandb_run_name: verifier-O0-O2-3b-classifier
+wandb_tags: ["verifier", "O0", "O2", "3b"]
+
+# No wandb for now
+log: none
