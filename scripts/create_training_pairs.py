@@ -1,10 +1,12 @@
 from src.utils.reward_func import reward_func
 from src.utils.prompt import edit_create_prompt, decomp_create_prompt, c_dist_prompt, clean_decompiled_source, asm_diff_prompt
-from src.utils.exebench import extract_compilation_error
+from src.utils.exebench import extract_compilation_error, diff_io
+
 from dataclasses import dataclass, field
 from typing import List, Union, Optional
 import yaml
 import argparse
+import math
 import json
 import os
 import logging
@@ -66,8 +68,12 @@ class Config:
     n_edit_preference_pairs_generations: int = 16 # Total
     n_edit_preference_pairs_with_target: int = 8
     
-    n_edit_prompts_incorrect_ratio: int = .34 # if the ratio is below this, make fewer prompts with this ratio
-    n_edit_preference_pairs_incorrect_ratio: int = .34 # if the ratio is below this, make fewer preference pairs
+    n_edit_prompts_incorrect_ratio: float = .34 # if the ratio is below this, make fewer prompts with this ratio
+    n_edit_preference_pairs_incorrect_ratio: float = .34 # if the ratio is below this, make fewer preference pairs
+    decompiled_data_type: str = "synthetic" # "synthetic" or "real"
+    asm_imbalance_ratio: float = 0.25 # do not allow the prop of incorrect / correct to be more than this ratio
+    aug_asm_pairs: bool = True
+    max_aug_asm_pairs: int = None
     
     # Reward function parameters
     compilation_weight: float = 0.20
@@ -319,6 +325,11 @@ def process_row(row: dict, config: Config) -> dict:
         except Exception as e:
             raise ValueError(f"Failed to compute reward for generation {i}: {e}")
         # generation_rewards.append((generation, reward))
+        
+        decompiled_output = result_i.get("decompiled_output", {}).get(config.decompiled_data_type)
+        if config.aug_asm_pairs and decompiled_output is None:
+            raise ValueError(f"Decompiled output is None for row {row}, but decompiled data type is {config.decompiled_data_type}: the result dict in particular is {result_i}")
+
         generation_rewards.append({
             "generation": generation,
             "reward": reward,
@@ -332,6 +343,7 @@ def process_row(row: dict, config: Config) -> dict:
             "io_percentage": result_i.get("io_percentage"),
             "io_correct": result_i.get("io_correct"),
             "c_dist": result_i.get("c_dist", 1.0),
+            "decompiled_output": decompiled_output 
         })
         
     if any(v == None for v in generation_rewards):
@@ -489,8 +501,71 @@ def process_row(row: dict, config: Config) -> dict:
                     "text": prompt,
                     "target": shuffled_generation_rewards[i]["io_percentage"]
                 })
-
-    
+                
+                
+    ## Augment Assembly Pairs Using Decompiled Outputs 
+    ## Instead of making asm pairs for equivalence between ref and gen, we do it between generations 
+    ## by dynamically checking the decompiled outputs for equivalence 
+    equiv_pairs = []
+    inequiv_pairs = []
+    if config.aug_asm_pairs:
+        for i in range(len(generation_rewards)):
+            for j in range(i+1, len(generation_rewards)):
+                item_i = generation_rewards[i]
+                item_j = generation_rewards[j]
+                if item_i["runtime_errors"] and item_j["runtime_errors"]: # both have runtime errors, skip
+                    logging.debug(f"Both generations have runtime errors, skipping")
+                    continue
+                asm_i = item_i["generated_func_asm"]
+                asm_j = item_j["generated_func_asm"]
+                gen_i = item_i["generation"]
+                gen_j = item_j["generation"]
+                if asm_i in (None, "") or asm_j in (None, "") or asm_i == asm_j:
+                    continue
+                decompiled_output_i = item_i.get("decompiled_output", {})
+                decompiled_output_j = item_j.get("decompiled_output", {})
+                combined_keys = set(decompiled_output_i.keys()) | set(decompiled_output_j.keys())
+                correct = 0; total = len(combined_keys); 
+                if total == 0:
+                    raise ValueError(f"No shared decompiled output keys found for generations; {item_i} and {item_j}")
+                for key in combined_keys:
+                    if key not in decompiled_output_i or key not in decompiled_output_j:
+                        continue
+                    if diff_io(decompiled_output_i[key], decompiled_output_j[key]):
+                        correct += 1
+                percentage = (correct / (total)) * 100.0 
+                if random.random() < 0.5:
+                    tup = (asm_i, asm_j, gen_i, gen_j, percentage) 
+                else: 
+                    tup = (asm_j, asm_i, gen_j, gen_i, percentage) 
+                if percentage == 100.0:
+                    equiv_pairs.append(tup)
+                else:
+                    inequiv_pairs.append(tup)
+        random.shuffle(equiv_pairs)
+        random.shuffle(inequiv_pairs)
+        total_pairs = len(equiv_pairs) + len(inequiv_pairs)
+        if len(equiv_pairs) / total_pairs > config.asm_imbalance_ratio:
+            equiv_pairs = equiv_pairs[:math.floor(config.asm_imbalance_ratio * total_pairs)]
+        if len(inequiv_pairs) / total_pairs > config.asm_imbalance_ratio:
+            inequiv_pairs = inequiv_pairs[:math.floor(config.asm_imbalance_ratio * total_pairs)]
+        asm_pairs = equiv_pairs + inequiv_pairs
+        if config.max_aug_asm_pairs is not None and len(asm_pairs) > config.max_aug_asm_pairs:
+            asm_pairs = asm_pairs[:config.max_aug_asm_pairs]
+        random.shuffle(asm_pairs)
+        for asm_i, asm_j, gen_i, gen_j, percentage in asm_pairs:
+            asm_diff_variants = generate_asm_diff_prompt_variants(
+                reference_asm=asm_i,
+                decompiled_asm=asm_j,
+                ghidra_input=gen_i, 
+                decompiled_input=gen_j,
+            )
+            for prompt_name, prompt in asm_diff_variants.items():
+                asm_diff_output_dict[prompt_name].append({
+                    "text": prompt,
+                    "target": percentage,
+                })
+                
     ## Preference 
     ## first make all permutations with 3 elements 
     edit_preference_base_pairs = []

@@ -1,0 +1,64 @@
+# Verifier training configuration using O0 and O2 assembly diff data
+# Based on the datasets from MakeVerifierDataset.ipynb
+
+task: text_regression
+base_model: meta-llama/Llama-3.1-8B
+project_name: decompile-search-verifier-O0-O2
+
+# Data configuration with multiple training and validation JSONL files
+data:
+  # Training data - combine O0 and O2 assembly diff datasets
+  path: 
+    - /workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O2_reeval/training_pairs_out_fixed_compilation_errors_canon_asm_O2/asm_diff_asm_diff.jsonl
+    - /workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O0_reeval/training_pairs_out_fixed_compilation_errors_canon_asm_O0/asm_diff_asm_diff.jsonl
+  
+  # Validation data - separate files for validation
+  validation_path:
+    - /workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n32_ghidra_O0/valid_pairs_out/asm_diff_asm_diff.jsonl
+    - /workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n32_ghidra_O2/valid_pairs_out/asm_diff_asm_diff.jsonl
+  
+  train_split: train  # Not used for JSONL files
+  valid_split: validation  # Will trigger validation split creation
+  
+  # Dataset size limits (optional - remove limits or set to null for full datasets)
+  limit_train_size: null   # Use all training data
+  limit_val_size: null     # Use all validation data
+  
+  column_mapping:
+    text_column: text
+    target_column: target
+
+# Training parameters optimized for verifier training
+params:
+  # Model parameters
+  max_seq_length: 3072     # Handle longer assembly sequences
+  
+  # Training hyperparameters
+  epochs: 3
+  batch_size: 3            # Adjust based on GPU memory
+  lr: 1e-4                 # Learning rate for regression
+  optimizer: adamw_torch
+  scheduler: linear
+  gradient_accumulation: 2
+  mixed_precision: fp16    # Use fp16 for memory efficiency
+  warmup_ratio: 0.05
+  
+  # Evaluation and checkpointing
+  eval_strategy: steps
+  eval_steps: 500          # Evaluate every 500 steps
+  checkpointing_steps: 500 # Save checkpoint every 500 steps
+  save_total_limit: 2      # Keep only 2 most recent checkpoints
+  
+  # Early stopping
+  early_stopping_patience: 3
+  early_stopping_threshold: 0.001
+  
+  # FSDP configuration for multi-GPU training
+  use_fsdp: true           # Enable FSDP for better memory usage
+  fsdp_min_num_params: 100000000  # 100M params threshold
+  
+  # Logging
+  logging_steps: 10
+
+# Experiment tracking
+log: wandb  # Use wandb for monitoring training
