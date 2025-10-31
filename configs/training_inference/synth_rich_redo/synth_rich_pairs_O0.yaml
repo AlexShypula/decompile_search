@@ -1,0 +1,57 @@
+# Training Pairs Configuration
+# This config supports multiple input files for creating training pairs from evaluation results
+
+# Input files - can be a single file or list of files
+
+input_jsonl: 
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O0/splits/eval_40_60/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O0/splits/eval_60_80/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O0/splits/eval_80_100/detailed_results.jsonl
+
+# Optimization level for the input file
+optimization_level: "O0"
+
+# Alternative: list format
+# input_jsonl:
+#   - "eval_results_model_a.jsonl"
+#   - "eval_results_model_b.jsonl"
+# optimization_level:
+#   - "O0"
+#   - "O2"
+
+# Output directory where all HF-formatted datasets will be written
+output_directory: "/workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_training_pairs_aug_asm/OO"
+
+# Column names in your JSONL files
+input_column: "decompile_-O0.source"        # Column containing the input text (e.g., decompiled source)
+target_column: "func_def"               # Ground-truth target C function text
+generations_column: "generations"       # Column containing model generations
+results_column: "results"               # Column containing evaluation results
+
+# Preference pair settings
+n_decompile_preference_pairs_generations: 12    # Not counting target-vs-gen pairs
+n_decompile_preference_pairs_with_target: 4
+n_edit_prompts: 8
+n_edit_preference_pairs_generations: 16         # Total edit preference pairs without target
+n_edit_preference_pairs_with_target: 8
+n_edit_prompts_incorrect_ratio: 0.34 # if the ratio is below this, make fewer prompts with at least this proportion of incorrect prompts (to edit)
+n_edit_preference_pairs_incorrect_ratio: 0.34 # if the ratio is below this, make fewer preference pairs with at least this proportion of incorrect prompts (to edit)
+decompiled_data_type: "synthetic"
+asm_imbalance_ratio: 0.25
+aug_asm_pairs: True
+max_aug_asm_pairs: null
+
+# Reward function parameters (weights should sum to ~1.0 ideally)
+compilation_weight: 0.10
+io_percentage_weight: 0.30
+io_correct_weight: 0.30
+asm_weight: 0.20
+c_weight: 0.10
+logspace: true
+
+# Processing options
+limit: null          # Limit number of samples per file (null = no limit)
+start_from: 0        # Start processing from this index
+shuffle: false       # Shuffle input rows before processing
+debug: false         # Enable debug logging
+n_jobs: 10          # Parallel workers
