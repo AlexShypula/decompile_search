@@ -545,26 +545,30 @@ def process_row(row: dict, config: Config) -> dict:
         random.shuffle(equiv_pairs)
         random.shuffle(inequiv_pairs)
         total_pairs = len(equiv_pairs) + len(inequiv_pairs)
-        if len(equiv_pairs) / total_pairs > config.asm_imbalance_ratio:
-            equiv_pairs = equiv_pairs[:math.floor(config.asm_imbalance_ratio * total_pairs)]
-        if len(inequiv_pairs) / total_pairs > config.asm_imbalance_ratio:
-            inequiv_pairs = inequiv_pairs[:math.floor(config.asm_imbalance_ratio * total_pairs)]
-        asm_pairs = equiv_pairs + inequiv_pairs
-        if config.max_aug_asm_pairs is not None and len(asm_pairs) > config.max_aug_asm_pairs:
-            asm_pairs = asm_pairs[:config.max_aug_asm_pairs]
-        random.shuffle(asm_pairs)
-        for asm_i, asm_j, gen_i, gen_j, percentage in asm_pairs:
-            asm_diff_variants = generate_asm_diff_prompt_variants(
-                reference_asm=asm_i,
-                decompiled_asm=asm_j,
-                ghidra_input=gen_i, 
-                decompiled_input=gen_j,
-            )
-            for prompt_name, prompt in asm_diff_variants.items():
-                asm_diff_output_dict[prompt_name].append({
-                    "text": prompt,
-                    "target": percentage,
-                })
+        
+        if total_pairs > 0:
+            if len(equiv_pairs) / total_pairs > config.asm_imbalance_ratio:
+                equiv_pairs = equiv_pairs[:math.floor(config.asm_imbalance_ratio * total_pairs)]
+            if len(inequiv_pairs) / total_pairs > config.asm_imbalance_ratio:
+                inequiv_pairs = inequiv_pairs[:math.floor(config.asm_imbalance_ratio * total_pairs)]
+            asm_pairs = equiv_pairs + inequiv_pairs
+            if config.max_aug_asm_pairs is not None and len(asm_pairs) > config.max_aug_asm_pairs:
+                asm_pairs = asm_pairs[:config.max_aug_asm_pairs]
+            random.shuffle(asm_pairs)
+            for asm_i, asm_j, gen_i, gen_j, percentage in asm_pairs:
+                asm_diff_variants = generate_asm_diff_prompt_variants(
+                    reference_asm=asm_i,
+                    decompiled_asm=asm_j,
+                    ghidra_input=gen_i, 
+                    decompiled_input=gen_j,
+                )
+                for prompt_name, prompt in asm_diff_variants.items():
+                    asm_diff_output_dict[prompt_name].append({
+                        "text": prompt,
+                        "target": percentage,
+                    })
+                    
+            # logger.info(f"Added {len(asm_pairs)} asm pairs to asm_diff_output_dict from {len(generation_rewards)} generations")
                 
     ## Preference 
     ## first make all permutations with 3 elements 
@@ -711,16 +715,18 @@ def main(config: Config):
         for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]:
             df = pd.DataFrame(all_dfs[k][split])
             df.to_json(os.path.join(config.output_directory, f"{split}_{k}.jsonl"), orient="records", lines=True)
+            logger.info(f"Saved {split}_{k}.jsonl with {len(df)} rows")
     
     # Handle c_dist datasets separately
     for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
         df = pd.DataFrame(all_dfs["c_dist"][split])
         df.to_json(os.path.join(config.output_directory, f"c_dist_{split}.jsonl"), orient="records", lines=True)
+        logger.info(f"Saved c_dist_{split}.jsonl with {len(df)} rows")
         
     for split in ["raw_asm", "asm_diff", "asm_diff_with_ghidra"]:
         df = pd.DataFrame(all_dfs["asm_diff"][split])
         df.to_json(os.path.join(config.output_directory, f"asm_diff_{split}.jsonl"), orient="records", lines=True)
-    
+        logger.info(f"Saved asm_diff_{split}.jsonl with {len(df)} rows")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
