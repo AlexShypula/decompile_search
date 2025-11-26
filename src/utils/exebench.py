@@ -15,14 +15,21 @@ import logging
 import traceback
 from src.utils.c_code_dist import calculate_normalized_edit_distance_c
 from src.utils.asm_dist import calculate_normalized_edit_distance_asm
+from src.utils import byte_dist 
 import json
 import resource
 import dotenv 
 import shlex
 import shutil
 from joblib import Parallel, delayed
+import editdistance
+from hexdump2 import hexdump
 
 dotenv.load_dotenv("/workspaces/decompile_search/.dotenv")
+
+import os
+if hasattr(os, 'posix_spawn'):
+    subprocess._USE_POSIX_SPAWN = True
 
 
 TMP_ROOT = os.environ.get("TMP_ROOT", "/tmp/")
@@ -2753,6 +2760,191 @@ class ExebenchEvaluator:
     def get_bytes(self, *args, **kwargs):
         executable = self._get_executable(*args, **kwargs)
         return self.get_bytes_by_range(executable, func_range=self.get_range(*args, **kwargs))
+    
+    
+    def _compile_to_object_file(self, decompiled_func, is_synthetic, 
+                                compiler_flags, override_deps=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT): 
+         
+        decompiled_func = no_inline(decompiled_func)
+        decompiled_func = avoid_builtin_conflicts_content(decompiled_func)
+        # Select data source
+        data_dict = self.synthetic if is_synthetic else self.real
+        
+        # Create a temporary directory for compilation artifacts
+        output_dir = tempfile.mkdtemp(prefix="decompile_")
+        os.chmod(output_dir, 0o755)
+        self._temp_dirs.append(output_dir)
+        
+        impl_str = "// No implementation assembly; potentially compilation failed before the assembly was generated"
+        
+        try:
+            # Extract components
+            deps = override_deps if override_deps != None else data_dict["deps"]
+            deps = deps if deps else "" ## sometimes deps is None
+            deps = avoid_builtin_conflicts_content(deps)
+            func_signature = self.func_head_types
+            func_signature = avoid_builtin_conflicts_content(func_signature)
+                                
+            flags = compiler_flags or "-O0"
+                      
+             # Step 1: Write the implementation file, compile
+            impl_file_path = os.path.join(output_dir, "impl.c")
+            impl_obj_file_path = os.path.join(output_dir, "impl.o")
+            
+            impl_str = f"""
+// Forward declarations and type definitions
+{deps}
+
+// Function implementation
+{decompiled_func}
+"""
+            logger.debug(f"Compiling decompiled implementation: {impl_str}")
+            
+            with open(impl_file_path, "w") as f:
+                f.write(impl_str)
+                
+            # Step 2: Compile the implementation file to object file
+            impl_cmd = f"gcc -c -fcommon {flags} -o {impl_obj_file_path} {impl_file_path}"
+            try:
+                assert os.path.exists(impl_file_path), f"Implementation file {impl_file_path} does not exist"
+                subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"Assembly compilation timed out after {compile_timeout} seconds for function '{self.func_name}'")
+
+
+            logger.debug(
+                f"Successfully compiled function '{self.func_name}' to object file "
+                f"(synthetic={is_synthetic}, object_file_path={impl_obj_file_path})"
+            )
+            
+            return Path(impl_obj_file_path)
+            
+        except subprocess.CalledProcessError as e:
+            logger.debug(
+                f"Compilation failed for function '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'} "
+                f"(synthetic={is_synthetic}, flags={compiler_flags}, output_dir={output_dir})," 
+                f"******* IMPLEMENTATION CODE *******"
+                f"{impl_str}"
+            )
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(
+                f"Compilation failed for decompiled function '{self.func_name}': "
+                f"Command '{e.cmd}' returned code {e.returncode}. "
+                f"stderr: {e.stderr.decode('utf-8') if e.stderr else 'None'}" 
+                f"******* IMPLEMENTATION CODE *******"
+                f"{impl_str}"
+            ) from e
+        except (OSError, IOError) as e:
+            logger.debug(
+                f"File system error during compilation for '{self.func_name}': {e} "
+                f"(synthetic={is_synthetic}, error_code={getattr(e, 'errno', None)}, output_dir={output_dir})"
+            )
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(f"File system error during compilation: {e}") from e
+        except Exception as e:
+            logger.debug(f"Unexpected error during compilation for '{self.func_name}': {e} "
+                         f"(synthetic={is_synthetic}, flags={compiler_flags}, output_dir={output_dir})")
+            # Clean up directory in case of errors
+            if os.path.exists(output_dir):
+                shutil.rmtree(output_dir)
+            raise RuntimeError(f"Failed to compile to object file: {e}") from e
+        
+    def obtain_object_bytes(self, decompiled_func, is_synthetic, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT, 
+                            return_stripped_bytes=True, override_deps=None, override_func_name=None): 
+        if override_func_name is None:
+            override_func_name = self.func_name
+        result = {
+            "object_file_path": None,
+            "stripped_object_file_path": None,
+            "function_range": None,
+            "bytes": None,
+            "stripped_bytes": None,
+            "reloc_dict": {}
+        }
+        try: 
+            object_file_path = self._compile_to_object_file(decompiled_func, is_synthetic, compiler_flags, override_deps=override_deps, compile_timeout=compile_timeout)
+            
+            func_name = override_func_name if override_func_name else self.func_name
+            function_range = self._get_function_range(object_file_path, func_name)
+            
+            object_bytes = self.get_bytes_by_range(object_file_path, function_range)
+            reloc_dict = byte_dist._get_relocs(object_file_path)
+            
+            result["reloc_dict"] = reloc_dict
+            result["object_file_path"] = object_file_path
+            result["function_range"] = function_range
+            result["bytes"] = object_bytes
+            
+            if return_stripped_bytes:
+                stripped_object_file_path = f"{os.path.basename(object_file_path)}_stripped.o"
+                shutil.copy(object_file_path, stripped_object_file_path)
+                subprocess.run(f"strip {stripped_object_file_path}", shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout) 
+                stripped_bytes = self.get_bytes_by_range(stripped_object_file_path, function_range)
+                result["stripped_object_file_path"] = Path(stripped_object_file_path)
+                result["stripped_bytes"] = stripped_bytes
+            return result
+        except Exception as e:
+            logger.debug(f"Failed to obtain object bytes for '{self.func_name}': {e} "
+                         f"(synthetic={is_synthetic}, flags={compiler_flags}, compile_timeout={compile_timeout})")
+            raise e
+        
+    def evaluate_byte_dist(self, data_type, decompiled_func, eval_stripped_bytes=True, 
+                           compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT,
+                           override_deps=None, override_func_name=None): 
+        results = {
+            "unlinked_dist": float('inf'),
+            "stripped_unlinked_dist": float('inf'),
+            "linked_dist": float('inf'),
+            "stripped_linked_dist": float('inf'),
+            "linked_reloc_dist": float('inf'),
+            "stripped_linked_reloc_dist": float('inf'),
+        }
+        
+        is_synthetic = data_type == 'synthetic'
+        
+        ref_executable = self._get_executable(data_type=data_type,
+                                              is_reference=True, 
+                                              compiler_flags=compiler_flags)
+        ref_bytes_range = self.get_range(data_type=data_type, is_reference=True, compiler_flags=compiler_flags, binary_path=ref_executable)
+        ref_bytes = self.get_bytes_by_range(ref_executable, ref_bytes_range)
+        
+        _ref_object_dict = self.obtain_object_bytes(self.func_def, is_synthetic, compiler_flags, compile_timeout)
+        
+        decompiled_object_dict = self.obtain_object_bytes(decompiled_func, is_synthetic, compiler_flags, compile_timeout, override_deps=override_deps, override_func_name=override_func_name)
+        
+        ## first comput the dist between the reference and decompiled bytes with reloc 
+        
+        reloc_edit_distance, reloc_operations = byte_dist.print_match_summary(
+            ref_bytes,
+            decompiled_object_dict["bytes"],
+            wildcard_offsets_seq2=byte_dist._compute_relocs_byte_range(decompiled_object_dict["reloc_dict"])
+        )
+        
+        ## then we can also calculate the edit distance on the object file bytes 
+        
+        _ref_object_bytes = _ref_object_dict["bytes"]
+        _decompiled_object_bytes = decompiled_object_dict["bytes"] 
+        
+        object_edit_distance = editdistance.eval(_ref_object_bytes, _decompiled_object_bytes)
+        
+        hexdump_ref_bytes = hexdump(ref_bytes, result="return")
+        hexdump_ref_object_bytes = hexdump(_ref_object_bytes, result="return")
+        heddump_decompiled_object_bytes = hexdump(_decompiled_object_bytes, result="return")
+        
+        return {
+            "reloc_edit_distance": reloc_edit_distance,
+            "object_edit_distance": object_edit_distance,
+            "hexdump_ref_bytes": hexdump_ref_bytes,
+            "hexdump_ref_object_bytes": hexdump_ref_object_bytes,
+            "heddump_decompiled_object_bytes": heddump_decompiled_object_bytes,
+        }
+        
 
     def get_bytes_by_range(
         self,
@@ -2819,6 +3011,7 @@ class ExebenchEvaluator:
                 os.remove(dump_path)
             except OSError:
                 pass
+            
 
     def get_full_disassembly(
         self,
