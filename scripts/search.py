@@ -5,9 +5,11 @@ from scripts.evaluator import process_row as evaluate_decompiled_row
 from scripts.evaluator import tqdm_joblib 
 from scripts.create_training_pairs import extract_input_data
 from src.models.vllm_sampler import VLLMSampler, VLLMSamplerClientServer, VLLMSamplerServerClone
+from src.models.openai_sampler import OpenAISampler #, OpenAIChatSampler
 from src.utils.reward_func import reward_func
 from src.utils.prompt import edit_create_prompt, extract_c_function, asm_diff_prompt
 from src.utils.exebench import ExebenchEvaluator, extract_compilation_error
+from src.utils.retrieval import AsmEditRetriever
 # Add after line 23 in search.py
 from src.visualization.fixed_simple_tracker import create_fixed_tracker, track_completed_rows
 from transformers import AutoTokenizer, pipeline
@@ -131,6 +133,11 @@ class SearchConfig:
     verifier_device: int = "0"
     verifier_threshold: float = 0.5
     
+    ## retriever parameters 
+    use_retriever: bool = False 
+    retriever_root_path: str = None
+    retriever_k: int = 4
+    
     sort_results_on_reward: bool = True
     
     
@@ -141,6 +148,8 @@ def filter_success_row(row, results_column_name, early_stop_strategy):
         return any(result["io_correct"] for result in results.values())
     elif early_stop_strategy == "c_dist":
         return any(result["c_dist"] == 0 for result in results.values())
+    elif early_stop_strategy == "asm_dist":
+        return any(result["asm_dist"] == 0 for result in results.values())
     else:
         raise ValueError(f"Invalid early_stop_strategy: {early_stop_strategy}")
     
@@ -159,6 +168,8 @@ def debug_log_step(row, iteration: int, cfg: SearchConfig):
     logger.debug(f"{'*'*20} Row fname: {row['fname']} {'*'*20}")
     logger.debug("-"*100)
     logger.debug(f"Iteration was successful: {row[f'edit_step_successful_{iteration}']}")
+    logger.debug(f"Iteration was io_correct: {row[f'edit_step_io_correct_{iteration}']}")
+    logger.debug(f"Iteration was asm_dist: {row[f'edit_step_asm_dist_{iteration}']}")
     logger.debug("-"*100)
     
     
@@ -220,7 +231,9 @@ def get_verifier_score(reference_asm, decompiled_asm, verifier_pipe):
     output = verifier_pipe(prompt)
     return output[0]["score"]
 
-def edit_process_row(row, cfg, llm, iteration: int, override_client = None, verifier_pipe = None):
+def edit_process_row(row, cfg, llm, iteration: int, override_client = None, verifier_pipe = None, 
+                     retriever: AsmEditRetriever = None): 
+                     
     logger = logging.getLogger(__name__)
     function_name = row.get('fname', 'unknown')
     ### get the results 
@@ -267,6 +280,14 @@ def edit_process_row(row, cfg, llm, iteration: int, override_client = None, veri
         else:
             c_dist = np.nan
         prompts.append(format_edit_prompt(generation, ghidra_input, result, cfg.edit_prompt_format, cfg, c_dist))
+        
+    if cfg.use_retriever:
+        new_prompts = []
+        for prompt in prompts:
+            retrieval_results = retriever.retrieve(prompt, k=cfg.retriever_k)
+            new_prompt = format_retrieval_prompt(prompt, retrieval_results)
+            new_prompts.append(new_prompt)
+        prompts = new_prompts
     
     ## run inference 
     n = cfg.search_breadth // width
@@ -281,6 +302,7 @@ def edit_process_row(row, cfg, llm, iteration: int, override_client = None, veri
         
         for j in range(len(prompt_output.outputs)):
             generation = prompt_output.outputs[j].text
+            # import pdb; pdb.set_trace()
             extracted_function = extract_c_function(generation, cfg.edit_stop_sequences)
             generations_dict[all_gen_idx] = {
                 "ghidra_input": ghidra_input,
@@ -336,6 +358,14 @@ def edit_process_row(row, cfg, llm, iteration: int, override_client = None, veri
         idx_result["decompiled_func"] = eval_result["decompiled_func"]
         idx_result["compilation_errors"] = extract_compilation_error(eval_result["compilation_errors"])
         idx_result["runtime_errors"] = eval_result["runtime_errors"]
+        idx_result["reloc_norm_dist"] = eval_result["reloc_norm_dist"]
+        idx_result["object_norm_dist"] = eval_result["object_norm_dist"]
+        idx_result["stripped_norm_dist"] = eval_result["stripped_norm_dist"]
+        idx_result["stripped_reloc_norm_dist"] = eval_result["stripped_reloc_norm_dist"]
+        idx_result["reloc_exact_match"] = eval_result["reloc_exact_match"]
+        idx_result["object_exact_match"] = eval_result["object_exact_match"]
+        idx_result["stripped_reloc_exact_match"] = eval_result["stripped_reloc_exact_match"]
+        idx_result["stripped_object_exact_match"] = eval_result["stripped_object_exact_match"]
         evaluated_results[i] = idx_result
         if pbar is not None:
             pbar.update(1)
@@ -348,6 +378,8 @@ def edit_process_row(row, cfg, llm, iteration: int, override_client = None, veri
     row[f"edit_prompts_{iteration}"] = prompts
     row[f"edit_extracted_functions_{iteration}"] = [gen_dict["extracted_function"] for gen_dict in generations_dict.values()]
     row[f"edit_step_successful_{iteration}"] = filter_success_row(row, results_column_name, cfg.early_stop_strategy)
+    row[f"edit_step_io_correct_{iteration}"] = filter_success_row(row, results_column_name, "io_correct")
+    row[f"edit_step_asm_dist_{iteration}"] = filter_success_row(row, results_column_name, "asm_dist")
     
     if cfg.debug:
         debug_log_step(row, iteration, cfg)
@@ -418,6 +450,7 @@ def compute_best_of_n_stats(all_row_results, output_dir):
         n_compile = 0
         n_runtime = 0
         n_io = 0
+        n_asm_zero = 0
         io_percentages = []
         asm_distances = []
         c_distances = []
@@ -430,6 +463,7 @@ def compute_best_of_n_stats(all_row_results, output_dir):
             found_compile = False
             found_runtime = False
             found_io = False
+            found_asm_zero = False
             best_io_percentage = 0.0
             best_asm_distance = float('inf')
             best_c_distance = float('inf')
@@ -448,7 +482,8 @@ def compute_best_of_n_stats(all_row_results, output_dir):
                     found_runtime = True
                 if res.get("io_correct", False):
                     found_io = True
-                    
+                if res.get("asm_dist", float('inf')) == 0:
+                    found_asm_zero = True
                 best_io_percentage = max(best_io_percentage, res.get("io_percentage", 0.0))
                 best_asm_distance = min(best_asm_distance, res.get("asm_dist", float('inf')))
                 best_c_distance = min(best_c_distance, res.get("c_dist", float('inf')))
@@ -459,6 +494,8 @@ def compute_best_of_n_stats(all_row_results, output_dir):
                 n_runtime += 1
             if found_io:
                 n_io += 1
+            if found_asm_zero:
+                n_asm_zero += 1
                 
             io_percentages.append(best_io_percentage)
             asm_distances.append(best_asm_distance if best_asm_distance != float('inf') else 1.0)
@@ -466,9 +503,11 @@ def compute_best_of_n_stats(all_row_results, output_dir):
 
         best_of_n_stats[N] = {
             "n_rows": n_rows,
+            "n_asm_zero": n_asm_zero,
             "compile_success_rate": n_compile / n_rows if n_rows else 0,
             "runtime_success_rate": n_runtime / n_rows if n_rows else 0,
             "io_success_rate": n_io / n_rows if n_rows else 0,
+            "asm_zero_success_rate": n_asm_zero / n_rows if n_rows else 0,
             "mean_best_io_percentage": sum(io_percentages) / len(io_percentages) if io_percentages else 0,
             "mean_best_asm_distance": sum(asm_distances) / len(asm_distances) if asm_distances else 0,
             "mean_best_c_distance": sum(c_distances) / len(c_distances) if c_distances else 0,
@@ -612,17 +651,29 @@ def make_verifier_pipe(cfg):
     return pipe
 
 
+def make_classifier_pipe(cfg): 
+    tokenizer = AutoTokenizer.from_pretrained(cfg.classifier_base_model_name)
+
+
 def iteratively_edit_process_row(row, cfg, llm, verifier_pipe = None): 
     
     
     if llm is None:
-        llm = make_llm(cfg, VLLMSamplerServerClone)
+        if "gpt" in cfg.edit_model_path:
+            llm = make_llm(cfg, OpenAISampler)
+        else:
+            llm = make_llm(cfg, VLLMSamplerServerClone)
+        
+    if cfg.use_retriever: 
+        retriever = AsmEditRetriever(cfg.retriever_root_path)
+    else:
+        retriever = None
 
         
     # _override_client = llm.make_client() if isinstance(llm, VLLMSamplerClientServer) else None
 
     for i in range(1, cfg.search_depth + 1):
-        row = edit_process_row(row, cfg, llm, i, verifier_pipe = verifier_pipe)
+        row = edit_process_row(row, cfg, llm, i, verifier_pipe = verifier_pipe, retriever = retriever)
         if row[f"edit_step_successful_{i}"]:
             break
     
@@ -654,10 +705,16 @@ def format_edit_prompt(generation, ghidra_input, result, edit_prompt_format, cfg
                 return edit_create_prompt(generation, ghidra_input, result["reference_func_asm"], result["generated_func_asm"], cfg.opt_level, predicted_c_dist)
         case _:
             raise ValueError(f"Invalid edit_prompt_format: {edit_prompt_format}")
-    
-    
-    
-    
+        
+        
+def format_retrieval_prompt(formatted_edit_prompt: str, retrieval_results: List[dict]): 
+    retrieved_results_str = ""
+    for i,result in enumerate(retrieval_results):
+        retrieved_results_str += f"Retrieved Result {i+1}: {result['full_context']}\n"
+    final_prompt = f"The Most Similar Retrieved Results are: {retrieved_results_str}" 
+    final_prompt += "\n\n" + f"Now please solve the following task: {formatted_edit_prompt}"
+    final_prompt += "All output must be runnable c code: please do not provide any other text like explanations, reasoning, in the final output."
+    return final_prompt
     
     
 def main():
@@ -695,7 +752,7 @@ def main():
     # if cfg.debug:
     #     cfg.parallel_row_processing_workers = 1
         
-    assert cfg.early_stop_strategy in ["io_correct", "c_dist"], f"early_stop_strategy must be either io_correct or c_dist, got {cfg.early_stop_strategy}"
+    assert cfg.early_stop_strategy in ["io_correct", "c_dist", "asm_dist"], f"early_stop_strategy must be either io_correct or c_dist or asm_dist, got {cfg.early_stop_strategy}"
     
     assert cfg.compilation_weight + cfg.asm_weight + cfg.learned_c_weight + cfg.io_percentage_weight + cfg.io_correct_weight + cfg.c_weight == 1.0, f"weights must sum to 1.0, got {cfg.compilation_weight + cfg.asm_weight + cfg.learned_c_weight + cfg.io_percentage_weight + cfg.io_correct_weight + cfg.c_weight}"
     
@@ -807,16 +864,22 @@ def main():
     logger.info(f"After decompilation, {len(successful_rows) / len(decompiled_results) * 100:.2f}% of rows are successful: {len(successful_rows)}/{len(decompiled_results)}")
     logger.info(f"After decompilation, {len(unsuccessful_rows) / len(decompiled_results) * 100:.2f}% of rows are unsuccessful: {len(unsuccessful_rows)}/{len(decompiled_results)}")
     
-    if cfg.parallel_row_processing_workers > 1:
-        SamplerClass = VLLMSamplerClientServer
-    else:
-        SamplerClass = VLLMSampler
+    
+    if "gpt" in cfg.edit_model_path: 
+        SamplerClass = OpenAISampler
+    
+    else: 
+        if cfg.parallel_row_processing_workers > 1:
+            SamplerClass = VLLMSamplerClientServer
+        else:
+            SamplerClass = VLLMSampler
+
             
     edit_llm = make_llm(cfg, SamplerClass)
     
     verifier_pipe = make_verifier_pipe(cfg) if cfg.use_verifier else None
     
-    if cfg.parallel_row_processing_workers > 1:
+    if cfg.parallel_row_processing_workers > 1 and isinstance(edit_llm, VLLMSamplerClientServer):
         setattr(cfg, "port", edit_llm.port)
     
     n_total_rows = len(decompiled_results)
@@ -829,11 +892,20 @@ def main():
     new_unsuccessful_rows = []
     n_new_successful_rows = 0
     n_new_unsuccessful_rows = 0
-    desc = f"Editing {n_unsuccessful_rows}/{total_rows}, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows success rate: {n_new_successful_rows / n_unsuccessful_rows * 100:.2f}%"
     
     n_remaining_rows = len(unsuccessful_rows)
     n_rows_attempted = 0
-    logger.info(f"Editing {n_remaining_rows}/{total_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows, {n_rows_attempted}/{n_unsuccessful_rows} rows attempted")
+    n_io_correct_rows = 0
+    n_asm_dist_rows = 0 
+    
+    
+    desc = f"Editing {n_unsuccessful_rows}/{total_rows}, {n_new_successful_rows}/{n_unsuccessful_rows} ({n_new_successful_rows / n_unsuccessful_rows * 100:.2f}%) new successful rows, " \
+        f"{n_io_correct_rows}/{n_unsuccessful_rows} ({n_io_correct_rows / n_unsuccessful_rows * 100:.2f}%) new io_correct rows, " \
+        f"{n_asm_dist_rows}/{n_unsuccessful_rows} ({n_asm_dist_rows / n_unsuccessful_rows * 100:.2f}%) new asm_dist rows"
+    
+    logger.info(f"Editing {n_remaining_rows}/{total_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} ({n_new_successful_rows / n_unsuccessful_rows * 100:.2f}%) new successful rows, " \
+        f"{n_io_correct_rows}/{n_unsuccessful_rows} ({n_io_correct_rows / n_unsuccessful_rows * 100:.2f}%) new io_correct rows, " \
+        f"{n_asm_dist_rows}/{n_unsuccessful_rows} ({n_asm_dist_rows / n_unsuccessful_rows * 100:.2f}%) new asm_dist rows")
     
     _edit_llm = None if cfg.parallel_row_processing_workers > 1 else edit_llm
     elapsed_time = 0
@@ -850,11 +922,23 @@ def main():
 
             # if edited_row[f"edit_step_successful_{cfg.search_depth}"]:
             is_successful = False
+            is_io_correct = False
+            is_asm_dist = False
             for i in range(1, cfg.search_depth + 1):
                 colname = f"edit_step_successful_{i}"
+                io_correct_colname = f"edit_step_io_correct_{i}"
+                asm_dist_colname = f"edit_step_asm_dist_{i}"
                 if colname in edited_row and edited_row[colname]:
                     is_successful = True
-                    break
+                if io_correct_colname in edited_row and edited_row[io_correct_colname]:
+                    is_io_correct = True
+                if asm_dist_colname in edited_row and edited_row[asm_dist_colname]:
+                    is_asm_dist = True
+            
+            # Count io_correct and asm_dist regardless of success status
+            n_io_correct_rows += 1 if is_io_correct else 0
+            n_asm_dist_rows += 1 if is_asm_dist else 0
+            
             if is_successful:
                 new_rows.append(edited_row)
                 new_successful_rows.append(edited_row)
@@ -866,7 +950,9 @@ def main():
             n_rows_attempted += 1
             # Manually update the progress bar
             progress_bar.update(1)
-            desc = f"Editing {n_remaining_rows}/{n_unsuccessful_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} new successful rows, {n_new_unsuccessful_rows}/{n_unsuccessful_rows} new unsuccessful rows success rate: {n_new_successful_rows / n_rows_attempted * 100:.2f}%, {n_rows_attempted}/{n_unsuccessful_rows} rows attempted"
+            desc = f"Editing {n_remaining_rows}/{n_unsuccessful_rows} remaining rows, {n_new_successful_rows}/{n_unsuccessful_rows} ({n_new_successful_rows / n_unsuccessful_rows * 100:.2f}%) new successful rows, " \
+                f"{n_io_correct_rows}/{n_unsuccessful_rows} ({n_io_correct_rows / n_unsuccessful_rows * 100:.2f}%) new io_correct rows, " \
+                f"{n_asm_dist_rows}/{n_unsuccessful_rows} ({n_asm_dist_rows / n_unsuccessful_rows * 100:.2f}%) new asm_dist rows"
             
             elapsed_time = time.time() - start_time
             average_time_per_row = elapsed_time / n_rows_attempted

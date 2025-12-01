@@ -184,7 +184,68 @@ def calculate_normalized_edit_distance_asm(asm1, asm2, func_name=None):
         return 0.0
     return editdistance.eval(asm1, asm2) / max_len
 
+import re
+import sys
 
+def canonicalize_asm_unlinked(asm_text):
+    """
+    Canonicalize function and global variable names in assembly code.
+    Functions become f1, f2, f3, ...
+    Globals become g1, g2, g3, ...
+    """
+    
+    # Find all function definitions (labels that are marked as functions)
+    # We look for .globl directives followed by function labels
+    func_pattern = r'^\t\.globl\t([a-zA-Z_][a-zA-Z0-9_]*)\s*$'
+    funcs = []
+    func_set = set()
+    
+    lines = asm_text.split('\n')
+    for i, line in enumerate(lines):
+        match = re.match(func_pattern, line)
+        if match:
+            func_name = match.group(1)
+            # Check if next few lines indicate this is a function (has .type directive)
+            if i + 1 < len(lines) and '.type' in lines[i + 1] and '@function' in lines[i + 1]:
+                if func_name not in func_set:
+                    funcs.append(func_name)
+                    func_set.add(func_name)
+    
+    # Find global variables (labels in data/bss sections with @object type)
+    globals_pattern = r'^\t\.type\t([a-zA-Z_][a-zA-Z0-9_]*), @object'
+    globals_list = []
+    globals_set = set()
+    
+    for line in lines:
+        match = re.match(globals_pattern, line)
+        if match:
+            global_name = match.group(1)
+            if global_name not in globals_set:
+                globals_list.append(global_name)
+                globals_set.add(global_name)
+    
+    # Create mappings
+    func_map = {}
+    for i, func in enumerate(funcs, 1):
+        func_map[func] = f'f{i}'
+    
+    global_map = {}
+    for i, g in enumerate(globals_list, 1):
+        global_map[g] = f'g{i}'
+    
+    # Replace all occurrences (functions first, then globals)
+    result = asm_text
+    
+    # Replace functions - need to be careful to match whole words
+    for old, new in func_map.items():
+        # Replace in various contexts
+        result = re.sub(rf'\b{re.escape(old)}\b', new, result)
+    
+    # Replace globals
+    for old, new in global_map.items():
+        result = re.sub(rf'\b{re.escape(old)}\b', new, result)
+    
+    return result, func_map, global_map
 
 # **********************************************************
 # **********************************************************

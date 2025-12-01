@@ -2349,7 +2349,7 @@ class ExebenchEvaluator:
         })
         
         
-    def _evaluate(self, decompiled_func, decompiled_func_asm, reference_func, reference_func_asm, reference_output, decompiled_output, data_type="both", subset_keys=None, skip_execution=False):
+    def _evaluate(self, decompiled_func, decompiled_func_asm, reference_func, reference_func_asm, reference_output, decompiled_output, evaluated_bytes_dict, data_type="both", subset_keys=None, skip_execution=False): 
         """Evaluate decompiled function against reference implementation.
         
         Args:
@@ -2383,6 +2383,7 @@ class ExebenchEvaluator:
             "runtime_errors": decompiled_output["runtime_errors"],
             "decompiled_output": decompiled_output,
             "reexecute_failed": decompiled_output["reexecute_failed"],
+            **evaluated_bytes_dict,
             ## Let's not include the output to save space, but we could always modify if desired for feedback 
             # "reference_output": reference_output,
             # "decompiled_output": decompiled_output,
@@ -2390,7 +2391,8 @@ class ExebenchEvaluator:
         
     def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, 
                  optimize_level="-O0", compiler_flags="", data_type="both", subset_keys=None, 
-                 max_workers=None, verbose=0, skip_execution=False, reexecute=False):
+                 max_workers=None, verbose=0, skip_execution=False, reexecute=False, 
+                 eval_stripped_bytes=True, override_deps=None, override_func_name=None):
         """Evaluate decompiled function against reference implementation.
         
         Args:
@@ -2405,16 +2407,19 @@ class ExebenchEvaluator:
             verbose: Verbosity level for joblib (0=silent, 1=progress bar, 2=detailed)
         """
         
-        if reference_output is None:
-            if skip_execution:
-                reference_output = None
-            else:
+
+        if skip_execution:
+            reference_output = None
+            decompiled_output = None
+        else:
+            if reference_output is None:
                 reference_output = self.get_reference_outputs(data_type=data_type, max_workers=max_workers, verbose=verbose, reexecute=reexecute)
+            decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}", max_workers=max_workers, verbose=verbose, reexecute=reexecute) 
+            
         if reference_asm is None: 
             reference_asm = self.get_disassembly(data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}")
         
-        decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}", max_workers=max_workers, verbose=verbose, reexecute=reexecute)
-        if not decompiled_output["compilation_failed"]:
+        if decompiled_output is None or not decompiled_output["compilation_failed"]:
             try: 
                 decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
             except Exception as e:
@@ -2422,8 +2427,11 @@ class ExebenchEvaluator:
                 decompiled_asm = ""
         else:
             decompiled_asm = ""
+            
+        # object_bytes_dict = self.obtain_object_bytes(decompiled_func, compiler_flags, DEFAULT_COMPILE_TIMEOUT, eval_stripped_bytes=eval_stripped_bytes, override_func_name=override_func_name)
+        evaluated_bytes_dict = self.evaluate_byte_dist(data_type, decompiled_func, eval_stripped_bytes=eval_stripped_bytes, compiler_flags=f"{optimize_level} {compiler_flags}", override_func_name=override_func_name)
         
-        return self._evaluate(decompiled_func, decompiled_asm, self.func_def, reference_asm, reference_output, decompiled_output, data_type, subset_keys, skip_execution)
+        return self._evaluate(decompiled_func, decompiled_asm, self.func_def, reference_asm, reference_output, decompiled_output, evaluated_bytes_dict, data_type, subset_keys, skip_execution)
     
     
 
@@ -2855,8 +2863,8 @@ class ExebenchEvaluator:
                 shutil.rmtree(output_dir)
             raise RuntimeError(f"Failed to compile to object file: {e}") from e
         
-    def obtain_object_bytes(self, decompiled_func, is_synthetic, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT, 
-                            return_stripped_bytes=True, override_deps=None, override_func_name=None): 
+    def obtain_object_bytes(self, decompiled_func, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT, 
+                            eval_stripped_bytes=True, override_deps=None, override_func_name=None): 
         if override_func_name is None:
             override_func_name = self.func_name
         result = {
@@ -2868,6 +2876,9 @@ class ExebenchEvaluator:
             "reloc_dict": {}
         }
         try: 
+
+            is_synthetic = False if self.real["available"] else True ## if real is available, then we are compiling for the synthetic data type
+            
             object_file_path = self._compile_to_object_file(decompiled_func, is_synthetic, compiler_flags, override_deps=override_deps, compile_timeout=compile_timeout)
             
             func_name = override_func_name if override_func_name else self.func_name
@@ -2881,7 +2892,7 @@ class ExebenchEvaluator:
             result["function_range"] = function_range
             result["bytes"] = object_bytes
             
-            if return_stripped_bytes:
+            if eval_stripped_bytes:
                 stripped_object_file_path = f"{os.path.basename(object_file_path)}_stripped.o"
                 shutil.copy(object_file_path, stripped_object_file_path)
                 subprocess.run(f"strip {stripped_object_file_path}", shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout) 
@@ -2897,52 +2908,127 @@ class ExebenchEvaluator:
     def evaluate_byte_dist(self, data_type, decompiled_func, eval_stripped_bytes=True, 
                            compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT,
                            override_deps=None, override_func_name=None): 
-        results = {
-            "unlinked_dist": float('inf'),
-            "stripped_unlinked_dist": float('inf'),
-            "linked_dist": float('inf'),
-            "stripped_linked_dist": float('inf'),
-            "linked_reloc_dist": float('inf'),
-            "stripped_linked_reloc_dist": float('inf'),
-        }
-        
         is_synthetic = data_type == 'synthetic'
         
+        # 1. Get reference bytes from executable
         ref_executable = self._get_executable(data_type=data_type,
                                               is_reference=True, 
                                               compiler_flags=compiler_flags)
-        ref_bytes_range = self.get_range(data_type=data_type, is_reference=True, compiler_flags=compiler_flags, binary_path=ref_executable)
+        ref_bytes_range = self.get_range(data_type=data_type, is_reference=True, 
+                                         compiler_flags=compiler_flags, binary_path=ref_executable)
         ref_bytes = self.get_bytes_by_range(ref_executable, ref_bytes_range)
         
-        _ref_object_dict = self.obtain_object_bytes(self.func_def, is_synthetic, compiler_flags, compile_timeout)
+        # 2. Get object bytes for reference and decompiled
+        ref_object_dict = self.obtain_object_bytes(self.func_def, is_synthetic, 
+                                                   compiler_flags, compile_timeout, 
+                                                   eval_stripped_bytes=eval_stripped_bytes)
         
-        decompiled_object_dict = self.obtain_object_bytes(decompiled_func, is_synthetic, compiler_flags, compile_timeout, override_deps=override_deps, override_func_name=override_func_name)
+        try: 
+            decompiled_object_dict = self.obtain_object_bytes(decompiled_func, is_synthetic, 
+                                                              compiler_flags, compile_timeout, 
+                                                              override_deps=override_deps, 
+                                                              override_func_name=override_func_name,
+                                                              eval_stripped_bytes=eval_stripped_bytes)
+        except Exception as e:
+            # Early return: compilation failed, return inf distances
+            logger.warning(f"Failed to obtain object bytes for decompiled function: {e}")
+            return {
+                "compilation_failed": True,
+                "reloc_edit_distance": float('inf'),
+                "object_edit_distance": float('inf'),
+                "reloc_norm_dist": float('inf'),
+                "object_norm_dist": float('inf'),
+                "reloc_exact_match": False,
+                "object_exact_match": False,
+                "ref_bytes": ref_bytes,
+                "ref_object_bytes": ref_object_dict["bytes"],
+                "decompiled_object_bytes": None,
+                "ref_object_reloc_dict": ref_object_dict["reloc_dict"],
+                "decompiled_object_reloc_dict": None,
+                "hexdump_ref_bytes": hexdump(ref_bytes, result="return"),
+                "hexdump_ref_object_bytes": hexdump(ref_object_dict["bytes"], result="return"),
+                "hexdump_decompiled_object_bytes": None,
+                "hexdump_stripped_ref_object_bytes": hexdump(ref_object_dict.get("stripped_bytes"), result="return") if eval_stripped_bytes else None,
+                "hexdump_stripped_decompiled_object_bytes": None,
+                "stripped_object_edit_distance": float('inf') if eval_stripped_bytes else None,
+                "stripped_norm_dist": float('inf') if eval_stripped_bytes else None,
+                "stripped_reloc_edit_distance": float('inf') if eval_stripped_bytes else None,
+                "stripped_reloc_norm_dist": float('inf') if eval_stripped_bytes else None,
+                "stripped_reloc_exact_match": False,
+                "stripped_object_exact_match": False,
+            }
         
-        ## first comput the dist between the reference and decompiled bytes with reloc 
+        # === Happy path: compilation succeeded ===
         
-        reloc_edit_distance, reloc_operations = byte_dist.print_match_summary(
+        # 3. Compute edit distance with relocation wildcards
+        reloc_edit_distance, _ = byte_dist.print_match_summary(
             ref_bytes,
             decompiled_object_dict["bytes"],
             wildcard_offsets_seq2=byte_dist._compute_relocs_byte_range(decompiled_object_dict["reloc_dict"])
         )
         
-        ## then we can also calculate the edit distance on the object file bytes 
+        # 4. Compute raw object edit distance
+        ref_object_bytes = ref_object_dict["bytes"]
+        decompiled_object_bytes = decompiled_object_dict["bytes"]
+        object_edit_distance = editdistance.eval(ref_object_bytes, decompiled_object_bytes)
         
-        _ref_object_bytes = _ref_object_dict["bytes"]
-        _decompiled_object_bytes = decompiled_object_dict["bytes"] 
+        # 5. Normalize distances
+        ref_bytes_len = len(ref_bytes)
+        reloc_norm_dist = reloc_edit_distance / ref_bytes_len
+        object_norm_dist = object_edit_distance / ref_bytes_len
         
-        object_edit_distance = editdistance.eval(_ref_object_bytes, _decompiled_object_bytes)
+        reloc_exact_match = reloc_edit_distance == 0
+        object_exact_match = object_edit_distance == 0
+
+        # 6. Optionally compute edit distance on stripped bytes
+        if eval_stripped_bytes:
+            stripped_ref_object_bytes = ref_object_dict["stripped_bytes"]
+            stripped_decompiled_object_bytes = decompiled_object_dict["stripped_bytes"]
+            stripped_object_edit_distance = editdistance.eval(stripped_ref_object_bytes, stripped_decompiled_object_bytes)
+            stripped_norm_dist = stripped_object_edit_distance / ref_bytes_len
+            stripped_reloc_edit_distance, _ = byte_dist.print_match_summary(
+                ref_bytes,
+                decompiled_object_dict["stripped_bytes"],
+                wildcard_offsets_seq2=byte_dist._compute_relocs_byte_range(decompiled_object_dict["reloc_dict"])
+            )
+            stripped_reloc_norm_dist = stripped_reloc_edit_distance / ref_bytes_len
+            stripped_reloc_exact_match = stripped_reloc_edit_distance == 0
+            stripped_object_exact_match = stripped_object_edit_distance == 0
+        else: 
+            stripped_ref_object_bytes = None
+            stripped_decompiled_object_bytes = None
+            stripped_object_edit_distance = None
+            stripped_norm_dist = None
+            stripped_reloc_edit_distance = None
+            stripped_reloc_norm_dist = None
+            stripped_reloc_exact_match = False
+            stripped_object_exact_match = False
         
-        hexdump_ref_bytes = hexdump(ref_bytes, result="return")
-        hexdump_ref_object_bytes = hexdump(_ref_object_bytes, result="return")
-        heddump_decompiled_object_bytes = hexdump(_decompiled_object_bytes, result="return")
-        
+        # 7. Return all results
         return {
+            "compilation_failed": False,
             "reloc_edit_distance": reloc_edit_distance,
             "object_edit_distance": object_edit_distance,
-            "hexdump_ref_bytes": hexdump_ref_bytes,
-            "hexdump_ref_object_bytes": hexdump_ref_object_bytes,
-            "heddump_decompiled_object_bytes": heddump_decompiled_object_bytes,
+            "reloc_norm_dist": reloc_norm_dist,
+            "object_norm_dist": object_norm_dist,
+            "reloc_exact_match": reloc_exact_match,
+            "object_exact_match": object_exact_match,
+            "ref_bytes": ref_bytes,
+            "ref_object_bytes": ref_object_bytes,
+            "decompiled_object_bytes": decompiled_object_bytes,
+            "ref_object_reloc_dict": ref_object_dict["reloc_dict"],
+            "decompiled_object_reloc_dict": decompiled_object_dict["reloc_dict"],
+            "hexdump_ref_bytes": hexdump(ref_bytes, result="return"),
+            "hexdump_ref_object_bytes": hexdump(ref_object_bytes, result="return"),
+            "hexdump_decompiled_object_bytes": hexdump(decompiled_object_bytes, result="return"),
+            "hexdump_stripped_ref_object_bytes": hexdump(stripped_ref_object_bytes, result="return"),
+            "hexdump_stripped_decompiled_object_bytes": hexdump(stripped_decompiled_object_bytes, result="return"),
+            "stripped_object_edit_distance": stripped_object_edit_distance,
+            "stripped_norm_dist": stripped_norm_dist,
+            "stripped_reloc_edit_distance": stripped_reloc_edit_distance,
+            "stripped_reloc_norm_dist": stripped_reloc_norm_dist,
+            "stripped_reloc_exact_match": stripped_reloc_exact_match,
+            "stripped_object_exact_match": stripped_object_exact_match,
         }
         
 
