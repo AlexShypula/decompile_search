@@ -2429,7 +2429,7 @@ class ExebenchEvaluator:
             decompiled_asm = ""
             
         # object_bytes_dict = self.obtain_object_bytes(decompiled_func, compiler_flags, DEFAULT_COMPILE_TIMEOUT, eval_stripped_bytes=eval_stripped_bytes, override_func_name=override_func_name)
-        evaluated_bytes_dict = self.evaluate_byte_dist(data_type, decompiled_func, eval_stripped_bytes=eval_stripped_bytes, compiler_flags=f"{optimize_level} {compiler_flags}", override_func_name=override_func_name)
+        evaluated_bytes_dict = self.evaluate_byte_dist(data_type, decompiled_func, eval_stripped_bytes=eval_stripped_bytes, compiler_flags=f"{optimize_level} {compiler_flags}", override_deps=override_deps, override_func_name=override_func_name)
         
         return self._evaluate(decompiled_func, decompiled_asm, self.func_def, reference_asm, reference_output, decompiled_output, evaluated_bytes_dict, data_type, subset_keys, skip_execution)
     
@@ -2919,12 +2919,12 @@ class ExebenchEvaluator:
         ref_bytes = self.get_bytes_by_range(ref_executable, ref_bytes_range)
         
         # 2. Get object bytes for reference and decompiled
-        ref_object_dict = self.obtain_object_bytes(self.func_def, is_synthetic, 
+        ref_object_dict = self.obtain_object_bytes(self.func_def, 
                                                    compiler_flags, compile_timeout, 
                                                    eval_stripped_bytes=eval_stripped_bytes)
         
         try: 
-            decompiled_object_dict = self.obtain_object_bytes(decompiled_func, is_synthetic, 
+            decompiled_object_dict = self.obtain_object_bytes(decompiled_func,
                                                               compiler_flags, compile_timeout, 
                                                               override_deps=override_deps, 
                                                               override_func_name=override_func_name,

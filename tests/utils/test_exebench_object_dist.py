@@ -127,7 +127,7 @@ class TestEvaluateByteDist:
         print(f"object_edit_distance: {result['object_edit_distance']}")
         print(f"\nReference bytes hexdump:\n{result['hexdump_ref_bytes']}")
         print(f"\nReference object bytes hexdump:\n{result['hexdump_ref_object_bytes']}")
-        print(f"\nDecompiled object bytes hexdump:\n{result['heddump_decompiled_object_bytes']}")
+        print(f"\nDecompiled object bytes hexdump:\n{result['hexdump_decompiled_object_bytes']}")
         
         # Assert both distances are 0
         assert result['reloc_edit_distance'] == 0, (
@@ -183,7 +183,7 @@ class TestEvaluateByteDist:
         print(f"object_edit_distance: {result['object_edit_distance']}")
         print(f"\nReference bytes hexdump:\n{result['hexdump_ref_bytes']}")
         print(f"\nReference object bytes hexdump:\n{result['hexdump_ref_object_bytes']}")
-        print(f"\nDecompiled (canon) object bytes hexdump:\n{result['heddump_decompiled_object_bytes']}")
+        print(f"\nDecompiled (canon) object bytes hexdump:\n{result['hexdump_decompiled_object_bytes']}")
         
         # Assert both distances are 0
         assert result['reloc_edit_distance'] == 0, (
@@ -286,7 +286,7 @@ class TestEvaluateByteDist:
         print(f"object_edit_distance: {result['object_edit_distance']}")
         print(f"\nReference bytes hexdump:\n{result['hexdump_ref_bytes']}")
         print(f"\nReference object bytes hexdump:\n{result['hexdump_ref_object_bytes']}")
-        print(f"\nCorrupted object bytes hexdump:\n{result['heddump_decompiled_object_bytes']}")
+        print(f"\nCorrupted object bytes hexdump:\n{result['hexdump_decompiled_object_bytes']}")
         
         # Assert that at least one distance is non-zero
         # The corrupted code should produce different bytes
