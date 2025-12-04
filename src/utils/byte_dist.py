@@ -6,6 +6,12 @@ import json
 import shlex
 import subprocess
 import tempfile
+import tree_sitter_c as tsc
+from tree_sitter import Language, Parser
+
+
+C_LANGUAGE = Language(tsc.language())
+parser = Parser(C_LANGUAGE)
 
 
 
@@ -238,7 +244,8 @@ def create_gap_element(sequence):
 
 
 def print_match_summary(
-    seq1, seq2, wildcard_offsets_seq1=None, wildcard_offsets_seq2=None
+    seq1, seq2, wildcard_offsets_seq1=None, wildcard_offsets_seq2=None, 
+    verbose=False
 ):
     """
     Prints a summary of the match between two sequences, highlighting wildcards by their offsets.
@@ -265,15 +272,17 @@ def print_match_summary(
     # For reporting, convert to a human-readable representation if needed
     seq1_repr = repr(seq1)
     seq2_repr = repr(seq2)
+    
+    if verbose:
 
-    print(f"Comparing {seq1_repr} and {seq2_repr}")
-    print(f"Wildcards in seq1: {sorted(wildcard_offsets_seq1)}")
-    print(f"Wildcards in seq2: {sorted(wildcard_offsets_seq2)}")
-    print(f"Edit distance: {distance}")
-    print("\nMatch process:")
+        print(f"Comparing {seq1_repr} and {seq2_repr}")
+        print(f"Wildcards in seq1: {sorted(wildcard_offsets_seq1)}")
+        print(f"Wildcards in seq2: {sorted(wildcard_offsets_seq2)}")
+        print(f"Edit distance: {distance}")
+        print("\nMatch process:")
 
-    for i, op in enumerate(operations):
-        print(f"Step {i+1}: {op}")
+        for i, op in enumerate(operations):
+            print(f"Step {i+1}: {op}")
 
     # Visual representation of the alignment
     i, j = 0, 0
@@ -334,28 +343,30 @@ def print_match_summary(
 
             match_indicators += " "
             i += 1
+            
+    if verbose:
 
-    print("\nAlignment:")
-    if is_bytes:
-        aligned_seq1 = bytes(aligned_seq1)
-        aligned_seq2 = bytes(aligned_seq2)
+        print("\nAlignment:")
+        if is_bytes:
+            aligned_seq1 = bytes(aligned_seq1)
+            aligned_seq2 = bytes(aligned_seq2)
 
-    print(repr(aligned_seq1))
-    print(match_indicators)
-    print(repr(aligned_seq2))
-    print("\nLegend:")
-    print(
-        "| = exact match, * = wildcard match, X = substitution, - = gap (insertion/deletion)"
-    )
+        print(repr(aligned_seq1))
+        print(match_indicators)
+        print(repr(aligned_seq2))
+        print("\nLegend:")
+        print(
+            "| = exact match, * = wildcard match, X = substitution, - = gap (insertion/deletion)"
+        )
 
-    # Summary of wildcard matches
-    wildcard_matches = [
-        op for op in operations if "Wildcard match:" in op or "Double wildcard:" in op
-    ]
-    if wildcard_matches:
-        print("\nWildcard matches:")
-        for match in wildcard_matches:
-            print(f"- {match}")
+        # Summary of wildcard matches
+        wildcard_matches = [
+            op for op in operations if "Wildcard match:" in op or "Double wildcard:" in op
+        ]
+        if wildcard_matches:
+            print("\nWildcard matches:")
+            for match in wildcard_matches:
+                print(f"- {match}")
 
     return distance, operations
 
@@ -475,3 +486,86 @@ def predict(target_bytes, source, compiler, flags, disasm_arch, disasm_options):
             compiled_relocs,
             target_disassembly,
         )
+
+
+
+
+def get_function_name_from_declarator(node, source: bytes) -> str | None:
+    """Recursively extract identifier from any declarator type."""
+    if node is None:
+        return None
+    
+    if node.type == "identifier":
+        return source[node.start_byte:node.end_byte].decode()
+    
+    # Try the declarator field first (handles function_declarator, pointer_declarator, etc.)
+    decl = node.child_by_field_name("declarator")
+    if decl:
+        return get_function_name_from_declarator(decl, source)
+    
+    # Fallback: search children for identifier
+    for child in node.children:
+        if child.type == "identifier":
+            return source[child.start_byte:child.end_byte].decode()
+    
+    # Last resort: recurse into all children
+    for child in node.children:
+        result = get_function_name_from_declarator(child, source)
+        if result:
+            return result
+    
+    return None
+
+
+def get_full_function_name(source_code: bytes, strict: bool = False) -> str | None:
+    """
+    Extract the name of the single full function definition in a C file.
+    
+    Args:
+        source_code: C source code as bytes
+        strict: If True, return None on any parse errors. If False, attempt recovery.
+    
+    Returns:
+        Function name as string, or None if not found / parse failed
+    """
+    try:
+        tree = parser.parse(source_code)
+    except Exception as e:
+        print(f"Parse failed: {e}")
+        return None
+    
+    if tree is None or tree.root_node is None:
+        return None
+    
+    if strict and tree.root_node.has_error:
+        return None
+    
+    function_names = []
+    
+    for node in tree.root_node.children:
+        if node.type == "ERROR":
+            continue
+        
+        if node.type == "function_definition":
+            declarator = node.child_by_field_name("declarator")
+            
+            # In strict mode, skip functions with any errors
+            # In non-strict mode, only skip if the declarator itself has errors
+            # (allows extracting names even if the function body has parse errors)
+            if strict and node.has_error:
+                continue
+            if declarator is not None and declarator.has_error:
+                continue
+            
+            name = get_function_name_from_declarator(declarator, source_code)
+            if name:
+                function_names.append(name)
+    
+    if len(function_names) == 0:
+        return None
+    elif len(function_names) == 1:
+        return function_names[0]
+    else:
+        # Multiple definitions found — return first, or raise, depending on your needs
+        print(f"Warning: found {len(function_names)} function definitions: {function_names}")
+        return function_names[0]
