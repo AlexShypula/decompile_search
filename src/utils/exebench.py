@@ -2634,67 +2634,67 @@ class ExebenchEvaluator:
                                                             override_deps=override_deps, 
                                                             eval_stripped_bytes=eval_stripped_bytes, 
                                                             override_func_name=override_func_name)
-        if decompiled_object_dict["compilation_failed"]:
+        # if decompiled_object_dict["compilation_failed"]:
             # Early return: compilation failed, return inf distances
-            return {
-                "compilation_failed": decompiled_object_dict["compilation_failed"],
-                "compilation_errors": decompiled_object_dict["compilation_errors"],
-                "reloc_edit_distance": 2 * len(ref_bytes), 
-                "object_edit_distance": 2 * len(ref_bytes), 
-                "reloc_norm_dist": 2.0, 
-                "object_norm_dist": 2.0, 
-                "reloc_exact_match": False,
-                "object_exact_match": False,
-                "ref_bytes": ref_bytes,
-                "ref_object_bytes": ref_object_dict["bytes"],
-                "decompiled_object_bytes": decompiled_object_dict["bytes"],
-                "ref_object_reloc_dict": ref_object_dict["reloc_dict"],
-                "decompiled_object_reloc_dict": None,
-                "hexdump_ref_bytes": ref_hexdump_bytes,
-                "hexdump_ref_object_bytes": ref_object_dict["hexdump_bytes"],
-                "hexdump_decompiled_object_bytes": decompiled_object_dict["hexdump_bytes"],
-                "hexdump_stripped_ref_object_bytes": ref_object_dict["hexdump_stripped_bytes"],
-                "hexdump_stripped_decompiled_object_bytes": decompiled_object_dict["hexdump_stripped_bytes"],
-                "stripped_object_edit_distance": 2 * len(ref_bytes),
-                "stripped_norm_dist": 2.0,
-                "stripped_reloc_edit_distance": 2 * len(ref_bytes),
-                "stripped_reloc_norm_dist": 2.0,
-                "stripped_reloc_exact_match": False,
-                "stripped_object_exact_match": False,
-            }
+            # return {
+            #     "compilation_failed": decompiled_object_dict["compilation_failed"],
+            #     "compilation_errors": decompiled_object_dict["compilation_errors"],
+            #     "reloc_edit_distance": 2 * len(ref_bytes), 
+            #     "object_edit_distance": 2 * len(ref_bytes), 
+            #     "reloc_norm_dist": 2.0, 
+            #     "object_norm_dist": 2.0, 
+            #     "reloc_exact_match": False,
+            #     "object_exact_match": False,
+            #     "ref_bytes": ref_bytes,
+            #     "ref_object_bytes": ref_object_dict["bytes"],
+            #     "decompiled_object_bytes": decompiled_object_dict["bytes"],
+            #     "ref_object_reloc_dict": ref_object_dict["reloc_dict"],
+            #     "decompiled_object_reloc_dict": None,
+            #     "hexdump_ref_bytes": ref_hexdump_bytes,
+            #     "hexdump_ref_object_bytes": ref_object_dict["hexdump_bytes"],
+            #     "hexdump_decompiled_object_bytes": decompiled_object_dict["hexdump_bytes"],
+            #     "hexdump_stripped_ref_object_bytes": ref_object_dict["hexdump_stripped_bytes"],
+            #     "hexdump_stripped_decompiled_object_bytes": decompiled_object_dict["hexdump_stripped_bytes"],
+            #     "stripped_object_edit_distance": 2 * len(ref_bytes),
+            #     "stripped_norm_dist": 2.0,
+            #     "stripped_reloc_edit_distance": 2 * len(ref_bytes),
+            #     "stripped_reloc_norm_dist": 2.0,
+            #     "stripped_reloc_exact_match": False,
+            #     "stripped_object_exact_match": False,
+            # }
         
         # === Happy path: compilation succeeded ===
         
         decompiled_object_bytes = decompiled_object_dict["bytes"]
         
         # 3. Compute edit distance with relocation wildcards
-        if ref_bytes is not None and decompiled_object_dict["bytes"] is not None:
-            reloc_edit_distance, _ = byte_dist.print_match_summary(
-                ref_bytes,
-                decompiled_object_bytes,
-                wildcard_offsets_seq2=byte_dist._compute_relocs_byte_range(decompiled_object_dict["reloc_dict"])
-            )
-            ref_bytes_len = len(ref_bytes)
-            reloc_norm_dist = reloc_edit_distance / ref_bytes_len
-        else:
-            reloc_edit_distance = 2 * len(ref_bytes)
-            reloc_norm_dist = 2.0
+        # if ref_bytes is not None and decompiled_object_dict["bytes"] is not None:
+        reloc_edit_distance, _ = byte_dist.print_match_summary(
+            ref_bytes,
+            decompiled_object_bytes,
+            wildcard_offsets_seq2=byte_dist._compute_relocs_byte_range(decompiled_object_dict["reloc_dict"])
+        )
+        ref_bytes_len = len(ref_bytes)
+        reloc_norm_dist = reloc_edit_distance / ref_bytes_len
+        # else:
+        #     reloc_edit_distance = 2 * len(ref_bytes)
+        #     reloc_norm_dist = 2.0
             
         # 4. Compute raw object edit distance
         ref_object_bytes = ref_object_dict["bytes"]
         
-        if ref_object_bytes is not None and decompiled_object_bytes is not None:
+        # if ref_object_bytes is not None and decompiled_object_bytes is not None:
         
-            object_edit_distance = editdistance.eval(ref_object_bytes, decompiled_object_bytes)
-            # 5. Normalize distances
-            ref_bytes_len = len(ref_bytes)
-            reloc_norm_dist = reloc_edit_distance / ref_bytes_len
-            object_norm_dist = object_edit_distance / ref_bytes_len
+        object_edit_distance = editdistance.eval(ref_object_bytes, decompiled_object_bytes)
+        # 5. Normalize distances
+        ref_bytes_len = len(ref_bytes)
+        reloc_norm_dist = reloc_edit_distance / ref_bytes_len
+        object_norm_dist = object_edit_distance / ref_bytes_len
         
-        else:
-            object_edit_distance = float('inf')
-            reloc_norm_dist = float('inf')
-            object_norm_dist = float('inf')
+        # else:
+        #     object_edit_distance = float('inf')
+        #     reloc_norm_dist = float('inf')
+        #     object_norm_dist = float('inf')
 
         reloc_exact_match = reloc_edit_distance == 0
         object_exact_match = object_edit_distance == 0
@@ -2703,36 +2703,37 @@ class ExebenchEvaluator:
         if eval_stripped_bytes:
             stripped_ref_object_bytes = ref_object_dict["stripped_bytes"]
             stripped_decompiled_object_bytes = decompiled_object_dict["stripped_bytes"]
-            if stripped_ref_object_bytes is not None and stripped_decompiled_object_bytes is not None:
-                stripped_object_edit_distance = editdistance.eval(stripped_ref_object_bytes, stripped_decompiled_object_bytes) 
-                stripped_norm_dist = stripped_object_edit_distance / ref_bytes_len
-                stripped_reloc_edit_distance, _ = byte_dist.print_match_summary(
-                ref_bytes,
-                decompiled_object_dict["stripped_bytes"],
-                wildcard_offsets_seq2=byte_dist._compute_relocs_byte_range(decompiled_object_dict["reloc_dict"])
-            )
-                stripped_reloc_norm_dist = stripped_reloc_edit_distance / ref_bytes_len
-            else:
-                stripped_object_edit_distance = 2 * len(ref_bytes)
-                stripped_norm_dist = 2.0
-                stripped_reloc_edit_distance = 2 * len(ref_bytes)
-                stripped_reloc_norm_dist = 2.0
+            # if stripped_ref_object_bytes is not None and stripped_decompiled_object_bytes is not None:
+            stripped_object_edit_distance = editdistance.eval(stripped_ref_object_bytes, stripped_decompiled_object_bytes) 
+            stripped_norm_dist = stripped_object_edit_distance / ref_bytes_len
+            stripped_reloc_edit_distance, _ = byte_dist.print_match_summary(
+            ref_bytes,
+            decompiled_object_dict["stripped_bytes"],
+            wildcard_offsets_seq2=byte_dist._compute_relocs_byte_range(decompiled_object_dict["reloc_dict"])
+        )
+            stripped_reloc_norm_dist = stripped_reloc_edit_distance / ref_bytes_len
+            # else:
+            #     stripped_object_edit_distance = 2 * len(ref_bytes)
+            #     stripped_norm_dist = 2.0
+            #     stripped_reloc_edit_distance = 2 * len(ref_bytes)
+            #     stripped_reloc_norm_dist = 2.0
             
             stripped_reloc_exact_match = stripped_reloc_edit_distance == 0
             stripped_object_exact_match = stripped_object_edit_distance == 0
         else: 
             stripped_ref_object_bytes = None
             stripped_decompiled_object_bytes = None
-            stripped_object_edit_distance = 2 * len(ref_bytes)
-            stripped_norm_dist = 2.0
-            stripped_reloc_edit_distance = 2 * len(ref_bytes)
-            stripped_reloc_norm_dist = 2.0
+            stripped_object_edit_distance = float('inf')
+            stripped_norm_dist = float('inf')
+            stripped_reloc_edit_distance = float('inf')
+            stripped_reloc_norm_dist = float('inf')
             stripped_reloc_exact_match = False
             stripped_object_exact_match = False
         
         # 7. Return all results
         return {
-            "compilation_failed": False,
+            "compilation_failed": decompiled_object_dict["compilation_failed"],
+            "compilation_errors": decompiled_object_dict["compilation_errors"],
             "reloc_edit_distance": reloc_edit_distance,
             "object_edit_distance": object_edit_distance,
             "reloc_norm_dist": reloc_norm_dist,
