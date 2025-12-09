@@ -1,0 +1,53 @@
+# Training Pairs Configuration
+# This config supports multiple input files for creating training pairs from evaluation results
+
+# Input files - can be a single file or list of files
+
+
+input_jsonl: 
+  # - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_40_60/evaluated_results_v2/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_40_60/evaluated_results_v2/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_60_80/evaluated_results_v2/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_80_100/evaluated_results_v2/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_40_60/evaluated_results_v2/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_60_80/evaluated_results_v2/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_80_100/evaluated_results_v2/detailed_results.jsonl
+
+output_jsonl:
+# - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_40_60/evaluated_results_v2/detailed_results_byte_asm_200_debug.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_40_60/evaluated_results_v2/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_60_80/evaluated_results_v2/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_80_100/evaluated_results_v2/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_40_60/evaluated_results_v2/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_60_80/evaluated_results_v2/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_80_100/evaluated_results_v2/detailed_results_byte_asm.jsonl
+
+data_type: 
+  - "synthetic"
+  - "synthetic" 
+  - "synthetic"
+  - "synthetic"
+  - "synthetic"
+  - "synthetic"
+# Optimization level for the input file
+
+ref_optimization_levels:
+  - "-O0"
+  - "-O2"
+optimization_levels:
+  - "-O0"
+  - "-O2"
+
+compiler_flags: "-fno-inline -fkeep-static-functions -fno-builtin -lm -pipe"
+
+n_jobs: 60
+
+start_from: 0
+# limit: 170
+limit: null
+
+extract_ref_bytes: true
+
+use_ref_deps: true
+
+debug: true
