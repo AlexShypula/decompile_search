@@ -2528,7 +2528,8 @@ class ExebenchEvaluator:
             
 
     def obtain_object_bytes(self, decompiled_func, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT, 
-                            eval_stripped_bytes=True, override_deps=None, override_func_name=None): 
+                            eval_stripped_bytes=True, override_deps=None, override_func_name=None, 
+                            return_disassembly=False):
         
         if override_func_name is None:
             logging.critical(f"Override func name is None, using self.func_name: {self.func_name}... this should not happen")
@@ -2544,7 +2545,9 @@ class ExebenchEvaluator:
             "stripped_bytes": b"",
             "hexdump_bytes": None,
             "hexdump_stripped_bytes": None,
-            "reloc_dict": {}
+            "reloc_dict": {}, 
+            "disassembly": None,
+            "stripped_disassembly": None,
         }
     
 
@@ -2566,6 +2569,8 @@ class ExebenchEvaluator:
             result["bytes"] = object_bytes 
             result["hexdump_bytes"] = hexdump(object_bytes, result="return")
             result["reloc_dict"] = reloc_dict
+            if return_disassembly:
+                result["disassembly"] = self.get_disassembly_by_range(object_file_path, function_range)
         except Exception as e:
             result["compilation_failed"] = True
             result["compilation_errors"] = f"Failed to get function range using nm -S with function name {func_name}"
@@ -2573,13 +2578,15 @@ class ExebenchEvaluator:
         
         if eval_stripped_bytes:
             try: 
-                stripped_object_file_path = f"{os.path.basename(object_file_path)}_stripped.o"
+                stripped_object_file_path = f"{object_file_path}_stripped"
                 shutil.copy(object_file_path, stripped_object_file_path)
                 subprocess.run(f"strip {stripped_object_file_path}", shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout) 
                 stripped_bytes = self.get_bytes_by_range(stripped_object_file_path, function_range)
                 result["stripped_object_file_path"] = Path(stripped_object_file_path)
                 result["stripped_bytes"] = stripped_bytes
                 result["hexdump_stripped_bytes"] = hexdump(stripped_bytes, result="return")
+                if return_disassembly:
+                    result["stripped_disassembly"] = self.get_disassembly_by_range(stripped_object_file_path, function_range)
             except Exception as e:
                 result["compilation_failed"] = True
                 result["compilation_errors"] = f"Failed to strip object file {stripped_object_file_path}"
