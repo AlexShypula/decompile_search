@@ -2,7 +2,11 @@ from typing import Optional, List
 from src.utils.asm_dist import canonicalize_assembly
 import difflib 
 import re
+import json
+import logging
+import traceback
 
+logger = logging.getLogger(__name__)
 
 def clean_decompiled_source(decompiled_source: str) -> str:
     """Clean decompiled source code"""
@@ -15,6 +19,76 @@ def clean_decompiled_source(decompiled_source: str) -> str:
     decompiled_source = re.sub(r'^\s*$', '', decompiled_source, flags=re.MULTILINE)
     return decompiled_source
 
+
+DECOMPILED_HEADER_LINES_TO_REMOVE = ['typedef unsigned char undefined;',
+ 'typedef unsigned char byte;',
+ 'typedef unsigned char dwfenc;',
+ 'typedef unsigned int dword;',
+ 'typedef unsigned long qword;',
+ 'typedef unsigned int uint;',
+ 'typedef unsigned char undefined1;',
+ 'typedef unsigned int undefined4;',
+ 'typedef unsigned long undefined8;',
+ 'typedef unsigned short word;',
+ 'typedef unsigned long long unkbyte9;',
+ 'typedef unsigned long long unkbyte10;',
+ 'typedef unsigned long long unkbyte11;',
+ 'typedef unsigned long long unkbyte12;',
+ 'typedef unsigned long long unkbyte13;',
+ 'typedef unsigned long long unkbyte14;',
+ 'typedef unsigned long long unkbyte15;',
+ 'typedef unsigned long long unkbyte16;',
+ 'typedef unsigned long long unkuint9;',
+ 'typedef unsigned long long unkuint10;',
+ 'typedef unsigned long long unkuint11;',
+ 'typedef unsigned long long unkuint12;',
+ 'typedef unsigned long long unkuint13;',
+ 'typedef unsigned long long unkuint14;',
+ 'typedef unsigned long long unkuint15;',
+ 'typedef unsigned long long unkuint16;',
+ 'typedef long long unkint9;',
+ 'typedef long long unkint10;',
+ 'typedef long long unkint11;',
+ 'typedef long long unkint12;',
+ 'typedef long long unkint13;',
+ 'typedef long long unkint14;',
+ 'typedef long long unkint15;',
+ 'typedef long long unkint16;',
+ 'typedef float unkfloat1;',
+ 'typedef float unkfloat2;',
+ 'typedef float unkfloat3;',
+ 'typedef double unkfloat5;',
+ 'typedef double unkfloat6;',
+ 'typedef double unkfloat7;',
+ 'typedef long double unkfloat9;',
+ 'typedef long double unkfloat11;',
+ 'typedef long double unkfloat12;',
+ 'typedef long double unkfloat13;',
+ 'typedef long double unkfloat14;',
+ 'typedef long double unkfloat15;',
+ 'typedef long double unkfloat16;',
+ 'typedef void BADSPACEBASE;',
+ 'typedef void code;',
+ '// C99 lacks bool, define it as byte for C-only output',
+ '#if !defined(__cplusplus) && !defined(NO_BOOL)',
+ 'typedef unsigned char bool;',
+ '#endif']
+
+def clean_decompiled_header(decompiled_header: str) -> str:
+    """Clean the decompiled header"""
+    ## first remove comments
+    decompiled_header = clean_decompiled_source(decompiled_header)
+    decompiled_header_split_lines = decompiled_header.split("\n")
+    new_lines = []
+    for line in decompiled_header_split_lines:
+        # canoncalize whitespace in line 
+        line = re.sub(r'\s+', ' ', line.strip())
+        if line in DECOMPILED_HEADER_LINES_TO_REMOVE:
+            continue
+        else:
+            new_lines.append(line)
+    return "\n".join(new_lines)
+    
 ## based on LLM4Decomp
 def decomp_create_prompt(input_data: str, input_type: str, opt_level: str = "O0") -> str:
     """Create a prompt for the LLM based on input type - exactly matching original research"""
@@ -238,3 +312,57 @@ def extract_c_function(response: str, stop_sequences: List[str] = None) -> str:
     
     # Last resort: return the whole response
     return response.strip()
+
+
+def decomp_header_source_prompt(decompiled_header: str, decompiled_source: str) -> str:
+    prompt = "# This is the decompiled header:\n"
+    prompt += decompiled_header.strip() + "\n"
+    prompt += "# This is the decompiled source:\n"
+    prompt += decompiled_source.strip() + "\n"
+    prompt += "\n# What is the source code?\n"
+    return prompt
+
+
+def build_header_source_target(header: str, source: str, 
+                             strategy: str = "deps_first") -> str:
+    assert strategy in ["deps_first", "source_first", "serialize_dict"] 
+    
+    match strategy:
+        case "deps_first":
+            return f"// Deps\n{header}\n// Source\n{source}"  
+        case "source_first":
+            return f"// Source\n{source}\n// Deps\n{header}"
+        case "serialize_dict":
+            return json.dumps({"deps": header, "source": source}, indent=4)
+        case _:
+            raise ValueError(f"Invalid strategy: {strategy}")
+    
+    
+def reformat_header_source_pair(header_source_pair: str, 
+                                strategy: str = "deps_first") -> str:
+    assert strategy in ["deps_first", "source_first", "serialize_dict"] 
+    ## parse the output and reformat it into deps first format 
+    match strategy:
+        case "deps_first":
+            return header_source_pair 
+        case "source_first":
+            if "// Deps\n" not in header_source_pair:
+                logger.warning(f"Header source pair does not contain // Deps\n: {header_source_pair}")
+                return header_source_pair
+            else:
+                try: 
+                    deps = header_source_pair.split("// Deps\n")[0]
+                    source = header_source_pair.split("// Deps\n")[1]
+                    return build_header_source_pair(deps, source, "deps_first")
+                except Exception as e:
+                    logger.warning(f"Failed to parse header_source_pair: {traceback.format_exc()}")
+                    return header_source_pair
+        case "serialize_dict":
+            try: 
+                d = json.loads(header_source_pair)
+                return build_header_source_pair(d["deps"], d["source"], "deps_first")
+            except Exception as e:
+                logger.warning(f"Failed to parse header_source_pair: {traceback.format_exc()}")
+                return header_source_pair
+        case _:
+            raise ValueError(f"Invalid strategy: {strategy}")

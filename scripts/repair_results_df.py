@@ -35,6 +35,7 @@ if __name__ == "__main__":
     df.to_json(args.output_path, orient="records", lines=True)
     
     df_successful = df[df["overall_success"]]
+    print(f"Number of successful rows: {len(df_successful)} out of {len(df)}")
     df_successful.to_json(args.successful_output_path, orient="records", lines=True)
     
     

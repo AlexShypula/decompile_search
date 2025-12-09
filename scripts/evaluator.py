@@ -80,6 +80,9 @@ class EvalConfig:
     store_decompiled_output: bool = False
     save_cache: bool = False
     c: bool = False
+    skip_execution: bool = False 
+    eval_stripped_bytes: bool = True 
+    function_name_strategy: str = "reference"
     
 def process_row(row, args: EvalConfig):
     reference_output = row.get("reference_output")
@@ -102,6 +105,9 @@ def process_row(row, args: EvalConfig):
                 reference_output=reference_output,
                 data_type=args.data_type,
                 compiler_flags=args.compiler_flags, 
+                skip_execution=args.skip_execution,
+                eval_stripped_bytes=args.eval_stripped_bytes,
+                function_name_strategy=args.function_name_strategy,
             )
             compilation_failed = eval_result.get("compilation_failed", False)
             run_failed = eval_result.get("run_failed", False)
@@ -347,6 +353,8 @@ save_filtered_results: false
     logger.info(f"Data type: {args.data_type}")
     logger.info(f"n_jobs: {args.n_jobs}")
     logger.info(f"shuffle: {args.shuffle}")
+    logger.info(f"skip_execution: {args.skip_execution}")
+    logger.info(f"eval_stripped_bytes: {args.eval_stripped_bytes}")
 
     # Load input JSONL
     logger.info("Loading input JSONL...")
