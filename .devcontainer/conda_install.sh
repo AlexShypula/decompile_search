@@ -117,7 +117,14 @@ pip install ghidrecomp
 pip install flash-attn
 pip install nvidia-ml-py
 pip install autotrain-advanced
+pip install hexdump2 frontmatter gradio
+pip install tree-sitter tree-sitter-c
 
+# add llvm 19 for the byte distance evaluation
+wget https://apt.llvm.org/llvm.sh
+chmod +x llvm.sh
+sudo ./llvm.sh 19
+ 
 # add pythonpath to bashrc
 echo 'export PYTHONPATH=/workspaces/decompile_search:$PYTHONPATH' >> ~/.bashrc
 echo "conda activate ai_research" >> ~/.bashrc
