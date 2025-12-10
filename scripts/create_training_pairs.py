@@ -1,7 +1,7 @@
 from src.utils.reward_func import reward_func
 from src.utils.prompt import edit_create_prompt, decomp_create_prompt, c_dist_prompt, clean_decompiled_source, asm_diff_prompt
 from src.utils.exebench import extract_compilation_error, diff_io
-
+from src.utils.asm_dist import asm_swap_lines, asm_delete_lines
 from dataclasses import dataclass, field
 from typing import List, Union, Optional
 import yaml
@@ -51,6 +51,7 @@ class Config:
     # Support both single file and list of files
     input_jsonl: Union[str, List[str]]
     optimization_level: Union[str, List[str]]
+    splits: Union[str, List[str]]
     output_directory: str 
     input_column: str # decompiled source or assembly 
     target_column: str # ground truth, i.e. func_def 
@@ -58,6 +59,8 @@ class Config:
     
     generations_column: str # generations from the LLM 
     results_column: str # corresponding results dictionary from the eval script 
+    ref_asm_column: str # ref_disas_-O* or stripped_ref_disas_-O*
+    generation_asm_field: str # object_disassembly_-O* potentially object_stripped_disassembly_-O*
     
     # Preference pairs decompile
     n_decompile_preference_pairs_generations: int = 12 # not including target 
@@ -90,6 +93,15 @@ class Config:
     shuffle: bool = False
     n_jobs: int = 40
     
+    # Corrupt Assembly Pairs
+    corrupt_asm_pairs: bool = False
+    corrupt_swap_ratio: float = 0.5
+    corrupt_delete_ratio: float = 0.5
+    corrupt_min_lines_swap: int = 3
+    corrupt_max_lines_swap: int = 10
+    corrupt_min_lines_delete: int = 4
+    corrupt_max_lines_delete: int = 10
+    
     def get_input_files(self) -> List[str]:
         """Convert input_jsonl to list format"""
         if isinstance(self.input_jsonl, str):
@@ -101,6 +113,12 @@ class Config:
         if isinstance(self.optimization_level, str):
             return [self.optimization_level]
         return self.optimization_level
+
+    def get_splits(self) -> List[str]:
+        """Convert splits to list format"""
+        if isinstance(self.splits, str):
+            return [self.splits]
+        return self.splits
 
 
 def extract_input_data(item: dict, input_column: str) -> str:
@@ -222,17 +240,20 @@ def generate_asm_diff_prompt_variants(
     decompiled_asm, 
     ghidra_input, 
     decompiled_input, 
+    split=None,
 ):
     return {
         "raw_asm": asm_diff_prompt(
             reference_asm=reference_asm, 
             decompiled_asm=decompiled_asm, 
             use_diff=False, 
+            split=split,
         ), 
         "asm_diff": asm_diff_prompt(
             reference_asm=reference_asm, 
             decompiled_asm=decompiled_asm, 
             use_diff=True,
+            split=split,
         ),
         "asm_diff_with_ghidra": asm_diff_prompt(
             reference_asm=reference_asm, 
@@ -240,6 +261,7 @@ def generate_asm_diff_prompt_variants(
             ghidra_input=ghidra_input, 
             decompiled_input=decompiled_input, 
             use_diff=True,
+            split=split,
         )
     }
 
@@ -333,8 +355,8 @@ def process_row(row: dict, config: Config) -> dict:
         generation_rewards.append({
             "generation": generation,
             "reward": reward,
-            "reference_func_asm": result_i.get("reference_func_asm"),
-            "generated_func_asm": result_i.get("generated_func_asm"),
+            "reference_func_asm": row.get(config.ref_asm_column),
+            "generated_func_asm": result_i.get(config.generation_asm_field),
             "asm_dist": result_i.get("asm_dist"),
             "compilation_failed": result_i.get("compilation_failed"),
             # "decompiled_func": result_i.get("decompiled_func"),
@@ -495,6 +517,7 @@ def process_row(row: dict, config: Config) -> dict:
                 decompiled_asm=shuffled_generation_rewards[i]["generated_func_asm"], 
                 ghidra_input=input_data, 
                 decompiled_input=shuffled_generation_rewards[i]["generation"], 
+                split=row["split"],
             )
             for prompt_name, prompt in asm_diff_variants.items():
                 asm_diff_output_dict[prompt_name].append({
@@ -502,6 +525,52 @@ def process_row(row: dict, config: Config) -> dict:
                     "target": shuffled_generation_rewards[i]["io_percentage"]
                 })
                 
+    if config.corrupt_asm_pairs: 
+        correct_generation_rewards = [item for item in generation_rewards if item["io_correct"]]
+        n_pairs_swap = math.floor(config.corrupt_swap_ratio * len(correct_generation_rewards))
+        n_pairs_delete = math.floor(config.corrupt_delete_ratio * len(correct_generation_rewards))
+        pairs_swap = random.sample(correct_generation_rewards, n_pairs_swap)
+        pairs_delete = random.sample(correct_generation_rewards, n_pairs_delete)
+        new_examples = []
+        for item in pairs_swap:
+            asm_j = item["generated_func_asm"]
+            n_lines_swap = random.randint(config.corrupt_min_lines_swap, config.corrupt_max_lines_swap)
+            n_lines_swap = min(n_lines_swap, len(asm_j.split('\n')) - 1)
+            new_asm_j = asm_swap_lines(asm_j, n_lines_swap)
+            if asm_j == new_asm_j:
+                continue
+            new_examples.append({
+                "reference_func_asm": item["reference_func_asm"],
+                "generated_func_asm": new_asm_j,
+                "generation": item["generation"],
+                "io_percentage": 0.0,
+            })
+        for item in pairs_delete:
+            asm_j = item["generated_func_asm"]
+            n_lines_delete = random.randint(config.corrupt_min_lines_delete, config.corrupt_max_lines_delete)
+            n_lines_delete = min(n_lines_delete, len(asm_j.split('\n')))
+            new_asm_j = asm_delete_lines(asm_j, n_lines_delete)
+            if asm_j == new_asm_j:
+                continue
+            new_examples.append({
+                "reference_func_asm": item["reference_func_asm"],
+                "generated_func_asm": new_asm_j,
+                "generation": item["generation"],
+                "io_percentage": 0.0,
+            })
+        for new_example in new_examples:
+            asm_diff_variants = generate_asm_diff_prompt_variants(
+                reference_asm=new_example["reference_func_asm"],
+                decompiled_asm=new_example["generated_func_asm"],
+                ghidra_input=input_data,
+                decompiled_input=new_example["generation"],
+                split=row["split"],
+            )
+            for prompt_name, prompt in asm_diff_variants.items():
+                asm_diff_output_dict[prompt_name].append({
+                    "text": prompt,
+                    "target": new_example["io_percentage"],
+                })
                 
     ## Augment Assembly Pairs Using Decompiled Outputs 
     ## Instead of making asm pairs for equivalence between ref and gen, we do it between generations 
@@ -546,6 +615,31 @@ def process_row(row: dict, config: Config) -> dict:
         random.shuffle(inequiv_pairs)
         total_pairs = len(equiv_pairs) + len(inequiv_pairs)
         
+        if config.corrupt_asm_pairs: 
+            n_pairs_delete = math.floor(config.corrupt_delete_ratio * total_pairs) 
+            n_pairs_swap = math.floor(config.corrupt_swap_ratio * total_pairs) 
+            pairs_delete = equiv_pairs[:n_pairs_delete]
+            pairs_swap = equiv_pairs[n_pairs_delete:n_pairs_delete+n_pairs_swap]
+            for pair in pairs_delete:
+                asm_i, asm_j, gen_i, gen_j, percentage = pair
+                n_lines_delete = random.randint(config.corrupt_min_lines_delete, config.corrupt_max_lines_delete)
+                n_lines_delete = min(n_lines_delete, len(asm_j.split('\n')))
+                new_asm_j = asm_delete_lines(asm_j, n_lines_delete)
+                if asm_j == new_asm_j:
+                    continue
+                inequiv_pairs.append((asm_i, new_asm_j, gen_i, gen_j, 0.0)) 
+            for pair in pairs_swap:
+                asm_i, asm_j, gen_i, gen_j, percentage = pair
+                n_lines_swap = random.randint(config.corrupt_min_lines_swap, config.corrupt_max_lines_swap)
+                n_lines_swap = min(n_lines_swap, len(asm_j.split('\n')) - 1)
+                new_asm_j = asm_swap_lines(asm_j, n_lines_swap)
+                if asm_j == new_asm_j:
+                    continue
+                inequiv_pairs.append((asm_i, new_asm_j, gen_i, gen_j, 0.0)) 
+                
+            random.shuffle(inequiv_pairs)
+            total_pairs = len(equiv_pairs) + len(inequiv_pairs)    
+        
         if total_pairs > 0:
             if len(equiv_pairs) / total_pairs > config.asm_imbalance_ratio:
                 equiv_pairs = equiv_pairs[:math.floor(config.asm_imbalance_ratio * total_pairs)]
@@ -561,6 +655,7 @@ def process_row(row: dict, config: Config) -> dict:
                     decompiled_asm=asm_j,
                     ghidra_input=gen_i, 
                     decompiled_input=gen_j,
+                    split=row["split"],
                 )
                 for prompt_name, prompt in asm_diff_variants.items():
                     asm_diff_output_dict[prompt_name].append({
@@ -667,11 +762,13 @@ def main(config: Config):
     
     input_files = config.get_input_files()
     optimization_levels = config.get_optimization_levels()
+    splits = config.get_splits()
     input_dfs = []
-    for input_file, optimization_level in zip(input_files, optimization_levels):
+    for input_file, optimization_level, split in zip(input_files, optimization_levels, splits):
         # input_dfs.append(pd.read_json(input_file, lines=True))
         df = pd.read_json(input_file, lines=True)
         df["optimization_level"] = optimization_level
+        df["split"] = split
         input_dfs.append(df)
     
     # concatenate all input dfs 
