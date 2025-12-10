@@ -1,5 +1,6 @@
 import re
 import editdistance
+import random
 
 def extract_function(text, func_name):
     """Extract only the assembly for the specified function"""
@@ -183,6 +184,94 @@ def calculate_normalized_edit_distance_asm(asm1, asm2, func_name=None):
     if max_len == 0:
         return 0.0
     return editdistance.eval(asm1, asm2) / max_len
+
+
+PROLOGUE_EPILOGUE = {
+    'movq %rsp, %rbp', 'mov %rsp, %rbp',
+    'leave', 
+    'ret', 'retq'
+}
+
+def get_body_indices(lines, exclude_prologue_epilogue=True):
+    """Return indices of lines that can be modified.
+    
+    If exclude_prologue_epilogue is True, excludes common function 
+    prologue/epilogue instructions (push/pop, leave, ret, stack setup),
+    as well as directives, labels, and debug info.
+    """
+    if not exclude_prologue_epilogue:
+        return list(range(len(lines)))
+    
+    body_indices = []
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        # Skip empty lines
+        if not stripped:
+            continue
+        # Skip prologue/epilogue instructions
+        if stripped in PROLOGUE_EPILOGUE:
+            continue
+        # Skip any push/pop (callee-saved register saves)
+        if stripped.startswith(('pushq', 'push ', 'popq', 'pop ')):
+            continue
+        # Skip stack allocation (subq $..., %rsp)
+        if stripped.startswith(('subq $', 'sub $')) and '%rsp' in stripped:
+            continue
+        # Skip directives (.loc, .cfi_*, .p2align, .type, .size, etc.)
+        if stripped.startswith('.'):
+            continue
+        # Skip labels (end with :)
+        if stripped.endswith(':'):
+            continue
+        body_indices.append(i)
+    return body_indices
+
+
+def asm_permute_lines(asm_text, lines_to_swap, exclude_prologue_epilogue=True): 
+    assert lines_to_swap > 1, "lines_to_swap must be greater than 1"
+    lines = asm_text.split('\n')
+    body_indices = get_body_indices(lines, exclude_prologue_epilogue)
+    # Not enough body lines to permute
+    if len(body_indices) < lines_to_swap:
+        return asm_text
+    # randomly sample indices for lines to swap 
+    indices = random.sample(body_indices, lines_to_swap)
+    # shuffle the indices for targets 
+    for _ in range(20): 
+        tgt_indices = indices.copy()
+        random.shuffle(tgt_indices)
+        if not all(src_idx == tgt_idx for src_idx, tgt_idx in zip(indices, tgt_indices)):
+            break 
+    # swap the lines 
+    for src_idx, tgt_idx in zip(indices, tgt_indices):
+        lines[src_idx], lines[tgt_idx] = lines[tgt_idx], lines[src_idx]
+    return '\n'.join(lines)
+
+def asm_swap_lines(asm_text, n_swaps, exclude_prologue_epilogue=True): 
+    lines = asm_text.split('\n')
+    body_indices = get_body_indices(lines, exclude_prologue_epilogue)
+    # Need at least 2 body lines to swap
+    if len(body_indices) < 2:
+        return asm_text
+    for _ in range(n_swaps):
+        swap_indices = random.sample(body_indices, 2)
+        lines[swap_indices[0]], lines[swap_indices[1]] = lines[swap_indices[1]], lines[swap_indices[0]]
+    return '\n'.join(lines)
+
+def asm_delete_lines(asm_text, lines_to_delete, exclude_prologue_epilogue=True): 
+    lines = asm_text.split('\n')
+    body_indices = get_body_indices(lines, exclude_prologue_epilogue)
+    # Not enough body lines to delete
+    if len(body_indices) < lines_to_delete:
+        return asm_text
+    # randomly sample indices for lines to delete 
+    indices = random.sample(body_indices, lines_to_delete)
+    # delete the lines 
+    lines = [line for i, line in enumerate(lines) if i not in indices]
+    return '\n'.join(lines)
+
+
+
 
 import re
 import sys
