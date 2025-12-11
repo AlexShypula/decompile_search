@@ -229,9 +229,12 @@ def _asm_diff_prompt(reference_asm: str,
                      asm_diff: str, 
                      ghidra_input: Optional[str] = None, 
                      decompiled_input: Optional[str] = None, 
-                     use_diff: bool = True) -> str: 
+                     use_diff: bool = True, 
+                     split: Optional[str] = None) -> str: 
     prompt = "# This is the reference assembly:\n"
     prompt += reference_asm.strip() + "\n"
+    if split: 
+        prompt += f"# Split: {split}\n"
     if use_diff: 
         prompt += "# This is the assembly difference:\n"
         prompt += asm_diff.strip()
@@ -251,14 +254,15 @@ def asm_diff_prompt(reference_asm: str,
                     decompiled_asm: str, 
                     ghidra_input: Optional[str] = None, 
                     decompiled_input: Optional[str] = None, 
-                    use_diff: bool = True) -> str: 
+                    use_diff: bool = True, 
+                    split: Optional[str] = None) -> str: 
     reference_asm = canonicalize_assembly(reference_asm)
     decompiled_asm = canonicalize_assembly(decompiled_asm)
     if use_diff:
         asm_diff = make_diff(reference_asm, decompiled_asm)
     else:
         asm_diff = None
-    prompt = _asm_diff_prompt(reference_asm, decompiled_asm, asm_diff, ghidra_input, decompiled_input, use_diff)
+    prompt = _asm_diff_prompt(reference_asm, decompiled_asm, asm_diff, ghidra_input, decompiled_input, use_diff, split)
     return prompt
 
 

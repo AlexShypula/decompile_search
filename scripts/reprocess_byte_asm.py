@@ -20,6 +20,7 @@ import copy
 from hexdump2 import hexdump
 from scripts.driver import setup_logging, tqdm_joblib
 import argparse
+import subprocess
 
 # Add the src directory to the path to import ExebenchEvaluator
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
@@ -165,6 +166,7 @@ debug: false
     config = Config(**config)
     
     input_files = config.get_input_jsonl()
+    
     for i, (input_jsonl, data_type, output_jsonl) in enumerate(zip(input_files, config.get_data_type(), config.get_output_jsonl())):
         
         df_to_process = pd.read_json(input_jsonl, lines=True)
