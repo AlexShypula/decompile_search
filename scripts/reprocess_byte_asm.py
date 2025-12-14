@@ -145,6 +145,11 @@ def process_row(row, config):
         
         row["results"] = new_results
         
+    try: 
+        ee.clear_cache()
+    except Exception as e:
+        logger.error(f"Failed to clear cache for {row['fname']}: {e}")
+        
     return row
 
 

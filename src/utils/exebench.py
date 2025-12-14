@@ -2572,8 +2572,9 @@ class ExebenchEvaluator:
             if return_disassembly:
                 result["disassembly"] = self.get_disassembly_by_range(object_file_path, function_range)
         except Exception as e:
+            traceback.print_exc()
             result["compilation_failed"] = True
-            result["compilation_errors"] = f"Failed to get function range using nm -S with function name {func_name}"
+            result["compilation_errors"] = f"Failed to get function range using nm -S with function name {func_name}: {e}"
             return result
         
         if eval_stripped_bytes:
@@ -2588,8 +2589,9 @@ class ExebenchEvaluator:
                 if return_disassembly:
                     result["stripped_disassembly"] = self.get_disassembly_by_range(stripped_object_file_path, function_range)
             except Exception as e:
-                result["compilation_failed"] = True
-                result["compilation_errors"] = f"Failed to strip object file {stripped_object_file_path}"
+                traceback.print_exc()
+                # result["compilation_failed"] = False
+                result["compilation_errors"] = f"Failed to strip object file {stripped_object_file_path}: {e}"
                 return result
         return result
         

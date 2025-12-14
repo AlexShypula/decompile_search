@@ -25,10 +25,13 @@ C functions from either decompiled source code or disassembly using vLLM for eff
 # start_from: 0
 """
 
+# Fix MKL threading layer compatibility with libgomp
+import os
+os.environ["MKL_THREADING_LAYER"] = "GNU"
+
 import json
 import argparse
 import logging
-import os
 import sys
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -39,8 +42,8 @@ import traceback
 import copy
 import yaml
 from dataclasses import dataclass, field
-import os 
-from src.utils.prompt import clean_decompiled_source, decomp_create_prompt, extract_c_function
+from src.utils.prompt import clean_decompiled_source, clean_decompiled_header, decomp_header_source_prompt, build_header_source_target, decomp_create_prompt, extract_c_function
+from scripts.create_base_training_pairs import extract_input_data_and_header
 
 from src.models.vllm_sampler import VLLMSampler
 from tqdm import tqdm
@@ -72,7 +75,7 @@ def setup_logging(debug=False, log_file=None):
 def prepare_batch_inputs(
     samples: List[Dict[str, Any]], 
     input_column: str, 
-    opt_level: str = "O0"
+    opt_level: str = "O0", 
 ) -> List[Dict[str, Any]]:
     """Prepare all inputs for batch processing"""
     
@@ -94,6 +97,12 @@ def prepare_batch_inputs(
                 if isinstance(sample_data, dict):
                     input_data = sample_data.get("source", "")
                     input_data = clean_decompiled_source(input_data)
+                    
+                    header = sample_data.get("header", "")
+                    if isinstance(header, str) and header != "":
+                        header = clean_decompiled_header(header)
+                    else: 
+                        header = ""
             elif input_column == "disassembly":
                 input_data = sample.get("disassembly", "")
                 input_type = "disassembly"
@@ -122,6 +131,7 @@ def prepare_batch_inputs(
                 "sample_index": i,
                 "sample": sample,
                 "input_data": input_data,
+                "header": header,
                 "input_type": input_type,
                 "opt_level": opt_level,
                 "func_name": func_name,
@@ -144,6 +154,7 @@ def run_batch_inference_iterative(
     stop_sequences: List[str] = None,
     num_samples: int = None,
     max_batch_size: int = None,
+    add_header_to_prompt: bool = False,
 ) -> List[Dict[str, Any]]:
     """Run batch inference using vLLM with iterative batching to avoid OOM"""
     
@@ -152,7 +163,10 @@ def run_batch_inference_iterative(
     # Create prompts for batch processing
     prompts = []
     for batch_input in batch_inputs:
-        prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
+        if add_header_to_prompt:
+            prompt = decomp_header_source_prompt(batch_input["header"], batch_input["input_data"])
+        else:
+            prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
         prompts.append(prompt)
     
     logger.info(f"Running batch inference on {len(prompts)} prompts ({len(batch_inputs)} samples)")
@@ -191,7 +205,7 @@ def run_batch_inference_iterative(
             
             generations.extend(_generations)
             extracted_functions.extend(_extracted_functions)
-            
+        
         final_dict["generations"] = generations
         final_dict["number_of_generations"] = len(generations)
         final_dict["extracted_functions"] = extracted_functions
@@ -209,6 +223,8 @@ def run_batch_inference(
     stop_sequences: List[str] = None,
     num_samples: int = None,
     max_batch_size: int = None,
+    add_header_to_prompt: bool = False,
+    
 ) -> List[Dict[str, Any]]:
     """Run batch inference using vLLM"""
     
@@ -217,7 +233,10 @@ def run_batch_inference(
     # Create prompts for batch processing
     prompts = []
     for batch_input in batch_inputs:
-        prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
+        if add_header_to_prompt:
+            prompt = decomp_header_source_prompt(batch_input["header"], batch_input["input_data"])
+        else:
+            prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
         prompts.append(prompt)
     
     logger.info(f"Running batch inference on {len(prompts)} prompts ({len(batch_inputs)} samples)")
@@ -246,7 +265,7 @@ def run_batch_inference(
 
 @dataclass
 class InferenceConfig:
-    input_file: str
+    input_file: Optional[List[str]] 
     output_dir: str
     input_column: str # decompile.source or disassembly
     model_name: str
@@ -266,6 +285,14 @@ class InferenceConfig:
     start_from: int = 0
     devices: str = "0,1,2,3,4,5,6,7"
     max_batch_size: int = None
+    add_header_to_prompt: bool = False
+    
+    def process_input_file(self):
+        if self.input_file is None:
+            return
+        if isinstance(self.input_file, str):
+            self.input_file = [self.input_file]
+        
 
 
 def main():
@@ -298,7 +325,7 @@ start_from: 0
     with open(config_path, 'r') as f:
         config = yaml.safe_load(f)
     cfg = InferenceConfig(**config)
-
+    cfg.process_input_file()
     # Setup logging
     logging.basicConfig(level=logging.DEBUG if cfg.debug else logging.INFO)
     logger = logging.getLogger(__name__)
@@ -316,6 +343,7 @@ start_from: 0
     logger.info(f"Stop sequences: {cfg.stop_sequences}")
     logger.info(f"Limit: {cfg.limit}")
     logger.info(f"Start from: {cfg.start_from}")
+    logger.info(f"Add header to prompt: {cfg.add_header_to_prompt}")
     
     os.environ["CUDA_VISIBLE_DEVICES"] = cfg.devices
     
@@ -339,10 +367,12 @@ start_from: 0
     
     
     
+    
     samples = []
-    with open(cfg.input_file, 'r') as f:
-        for line in f:
-            samples.append(json.loads(line))
+    for file in cfg.input_file:
+        with open(file, 'r') as f:
+            for line in f:
+                samples.append(json.loads(line))
     
     if cfg.limit:
         samples = samples[cfg.start_from:cfg.start_from + cfg.limit]
@@ -407,6 +437,7 @@ start_from: 0
                                       opt_level=cfg.opt_level,
                                       num_samples=cfg.num_samples, 
                                       max_batch_size=cfg.max_batch_size,
+                                      add_header_to_prompt=cfg.add_header_to_prompt,
                                       stop_sequences=cfg.stop_sequences)
                                     #   max_tokens=cfg.max_tokens)
         logger.info(f"Successfully completed inference on {len(results)} samples")
