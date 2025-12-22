@@ -65,13 +65,7 @@ def ensure_ghidra_install_dir() -> Path:
 
 def load_dataset(path: Path) -> Dict[str, Any]:
     with path.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        sys.exit("Input JSON must be an object with train/test/valid arrays")
-    missing = [k for k in SPLITS if k not in data]
-    if missing:
-        sys.exit(f"Input JSON missing expected keys: {', '.join(missing)}")
-    return data
+        return json.load(f)
 
 
 def sanitize_base_name(binary_hash: str, func_name: str) -> str:
@@ -247,14 +241,14 @@ def process_split(
     if jobs <= 1:
         return [
             process_entry(e, binary_dir, export_script, timeout)
-            for e in tqdm(entries, desc=split_name, unit="fn")
+            for e in tqdm(entries, desc=split_name, unit="fn", smoothing=0.001)
         ]
 
     # ThreadPoolExecutor is sufficient since work is subprocess-bound.
     from concurrent.futures import ThreadPoolExecutor
 
     results: List[Dict[str, Any]] = [None] * len(entries)  # type: ignore
-    progress = tqdm(total=len(entries), desc=split_name, unit="fn")
+    progress = tqdm(total=len(entries), desc=split_name, unit="fn", smoothing=0.001)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         futures = {
             pool.submit(process_entry, entry, binary_dir, export_script, timeout): idx
@@ -302,8 +296,6 @@ def main() -> None:
 
     for split in SPLITS:
         entries = data.get(split, [])
-        if not isinstance(entries, list):
-            sys.exit(f"Expected list for split '{split}'")
         processed = process_split(
             entries, binary_dir, export_script, args.timeout, args.jobs, split
         )
