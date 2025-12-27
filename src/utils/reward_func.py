@@ -50,3 +50,49 @@ def reward_func(result_dict: dict,
     reward = math.log(un_normalized_reward) if logspace else un_normalized_reward
     
     return reward
+
+
+def assign_goal_condition_label(result_dict: dict, 
+                              is_reference
+                              ) -> str:
+    """
+    bins: 
+    0: doesn't compile -> Does not compile 
+    1: compiles, but does not run -> Compiles but does not run 
+    1: compiles, runs, but is [0, 20) pct incorrect -> Compiled and Runs
+    2: compiles, but is partially incorrect [20, 100) -> Partially Incorrect
+    3: compiles, is fully correct, nonzero asm distance -> Semantically Correct
+    4: compiles, bytewise/asm distance is 0 -> Exact Bytewise Match
+    5: reference -> Exact Bytewise Match, Fully Idiomatic
+    """
+    
+    
+    asm_dist = result_dict["asm_dist"]
+    io_percentage = result_dict["io_percentage"] / 100.0
+    io_correct = result_dict["io_correct"] 
+    compilation_successful = False if result_dict["compilation_failed"] else True 
+    run_successful = True if not result_dict["run_failed"] else False
+    
+
+    match (is_reference, compilation_successful, run_successful, io_correct, io_percentage, asm_dist):
+        case (False, False, _, _, _, _): 
+            return "Does not compile"
+        
+        case (False, True, False, _, _, _): 
+            return "Compiles but does not run"
+        
+        case (False, True, True, False, _io_pct, _):
+            assert _io_pct != 1.0, "IO correct should imply io_percentage is not 1.0"
+            return "Partially Incorrect" if _io_pct >= 0.2 else "Compiles and runs" 
+        
+        case (False, True, True, True, 1.0, _asm_dist):
+            return "Exact Bytewise Match" if _asm_dist == 0 else "Semantically Correct" 
+        
+        case (True, _, _, _, _, _): 
+            return "Exact Bytewise Match, Fully Idiomatic"
+        
+        case (False, True, True, True, _, _): 
+            raise ValueError(f"IO correct should imply io_percentage is 1.0")
+        
+        case _: 
+            raise ValueError(f"Invalid combination of inputs: {is_reference}, {compilation_successful}, {run_successful}, {io_correct}, {io_percentage}, {asm_dist}")

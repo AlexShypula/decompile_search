@@ -1,4 +1,4 @@
-from src.utils.reward_func import reward_func
+from src.utils.reward_func import reward_func, assign_goal_condition_label
 from src.utils.prompt import edit_create_prompt, decomp_create_prompt, c_dist_prompt, clean_decompiled_source, asm_diff_prompt
 from src.utils.exebench import extract_compilation_error, diff_io
 from src.utils.asm_dist import asm_swap_lines, asm_delete_lines
@@ -41,6 +41,11 @@ def tqdm_joblib(tqdm_object):
 def nan_to_none(value):
     """Convert NaN values to None for consistent handling."""
     return None if pd.isna(value) else value
+
+
+def nan_to_empty_str(value):
+    """Convert NaN values to empty string for consistent handling."""
+    return "" if pd.isna(value) else value
         
 
 def setup_logging(debug: bool = False):
@@ -58,7 +63,7 @@ class Config:
     optimization_level: Union[str, List[str]]
     splits: Union[str, List[str]]
     output_directory: str 
-    input_column: str # decompiled source or assembly 
+    input_columns: List[str] # decompiled source or assembly 
     target_column: str # ground truth, i.e. func_def 
     
     
@@ -128,6 +133,11 @@ class Config:
             return [self.splits]
         return self.splits
 
+    def get_input_columns(self) -> List[str]:
+        """Convert input_columns to list format"""
+        if isinstance(self.input_columns, str):
+            return [self.input_columns]
+        return self.input_columns
 
 def extract_input_data(item: dict, input_column: str) -> str:
     """Extract input data from item based on column specification"""
@@ -146,6 +156,9 @@ def extract_input_data(item: dict, input_column: str) -> str:
         input_data = item.get(input_column, "")
     
     return input_data or ""
+
+
+
   
   
 # Huggingface Preference Format for   
@@ -182,7 +195,8 @@ def create_all_edit_prompt_variants(
     decompile_asm=None, 
     opt_level=None, 
     compilation_errors=None, 
-    c_dist=None
+    c_dist=None, 
+    goal_condition_label=None
 ):
     """Create all 5 variants of edit prompts"""
     return {
@@ -215,7 +229,8 @@ def create_all_edit_prompt_variants(
             decompile_asm=decompile_asm, 
             opt_level=opt_level, 
             c_dist=c_dist
-        )
+        ), 
+
     }
     
     
@@ -292,6 +307,7 @@ def process_row(row: dict, config: Config) -> dict:
         "edit_asm": [], 
         "edit_asm_compiler_errors": [], 
         "edit_asm_c_dist": [],  
+        "edit_with_ghidra_goal_condition_label": [],
     }
     preference_output_dict = {
         "decompile": [], 
@@ -316,6 +332,7 @@ def process_row(row: dict, config: Config) -> dict:
     asm_diff_only = config.asm_diff_only
     
     optimization_level = row["optimization_level"]
+    input_column = row["input_column_name"]
     
     # calculate rewards for generations 
     generations = row.get(config.generations_column, [])
@@ -328,6 +345,8 @@ def process_row(row: dict, config: Config) -> dict:
     results = row.get(config.results_column, {})
     generation_rewards = []
     for i, generation in enumerate(generations):
+        if generation is None:
+            continue
         result_i = None
         # handle int and str indices 
         if isinstance(results, dict):
@@ -351,24 +370,30 @@ def process_row(row: dict, config: Config) -> dict:
                 c_weight=config.c_weight,
                 logspace=config.logspace,
             )
+            goal_condition_label = assign_goal_condition_label(result_i, is_reference=False)
         except Exception as e:
             raise ValueError(f"Failed to compute reward for generation {i}: {e}")
         # generation_rewards.append((generation, reward))
         
         decompiled_output = result_i.get("decompiled_output", {}).get(config.decompiled_data_type)
         if config.aug_asm_pairs and decompiled_output is None:
-            raise ValueError(f"Decompiled output is None for row {row}, but decompiled data type is {config.decompiled_data_type}: the result dict in particular is {result_i}")
+            # raise ValueError(f"Decompiled output is None for row {row}, but decompiled data type is {config.decompiled_data_type}: the result dict in particular is {result_i}")
+            logger.warning(f"Decompiled output is None for row {row}, but decompiled data type is {config.decompiled_data_type}: the result dict in particular is {result_i}")
+            # decompiled_output = None
+
 
         generation_rewards.append({
             "generation": generation,
             "reward": reward,
-            "reference_func_asm": nan_to_none(row.get(config.ref_asm_column)),
-            "generated_func_asm": nan_to_none(result_i.get(config.generation_asm_field)),
+            "goal_condition_label": goal_condition_label, 
+            "reference_func_asm": nan_to_empty_str(row.get(config.ref_asm_column)),
+            "generated_func_asm": nan_to_empty_str(result_i.get(config.generation_asm_field)),
             "asm_dist": result_i.get("asm_dist"),
             "compilation_failed": result_i.get("compilation_failed"),
             # "decompiled_func": result_i.get("decompiled_func"),
             "compilation_errors": extract_compilation_error(result_i.get("compilation_errors")),
             "runtime_errors": result_i.get("runtime_errors"),
+            "run_failed": result_i.get("run_failed"),
             "io_percentage": result_i.get("io_percentage"),
             "io_correct": result_i.get("io_correct"),
             "c_dist": result_i.get("c_dist", 1.0),
@@ -392,7 +417,7 @@ def process_row(row: dict, config: Config) -> dict:
     generation_rewards.sort(key=lambda x: x["reward"], reverse=False)
     
     # 1. Decompile 
-    input_data = extract_input_data(row, config.input_column)
+    input_data = extract_input_data(row, input_column)
     if not input_data:
         raise ValueError(f"No input data found for row {row}, value at input column {row[config.input_column]}")
     target_data = row[config.target_column]
@@ -472,9 +497,12 @@ def process_row(row: dict, config: Config) -> dict:
     incorrect_shuffled_generation_rewards = [item for item in shuffled_generation_rewards if not item["io_correct"]]
     len_correct = len(correct_shuffled_generation_rewards)
     len_incorrect = len(incorrect_shuffled_generation_rewards)
-    if len_incorrect < config.n_edit_prompts_incorrect_ratio * len_correct:
-        n_incorrect = int(config.n_edit_prompts_incorrect_ratio * len(shuffled_generation_rewards)) - len_incorrect
-        shuffled_generation_rewards = correct_shuffled_generation_rewards + incorrect_shuffled_generation_rewards[:n_incorrect]    
+    total_len = len_correct + len_incorrect
+    if len_incorrect < (config.n_edit_prompts_incorrect_ratio * total_len):
+        new_total = math.ceil(len_incorrect / config.n_edit_prompts_incorrect_ratio)
+        n_correct = new_total - len_incorrect
+        correct_shuffled_generation_rewards = correct_shuffled_generation_rewards[:n_correct]
+        shuffled_generation_rewards = correct_shuffled_generation_rewards + incorrect_shuffled_generation_rewards    
     
     n_prompts = min(config.n_edit_prompts, len(shuffled_generation_rewards))
     # edit_output_dict["prompt_only"] = [{"prompt": shuffled_generation_rewards[i]["generation"]} for i in range(n_prompts)]
@@ -491,6 +519,7 @@ def process_row(row: dict, config: Config) -> dict:
                 reference_asm=shuffled_generation_rewards[i]["reference_func_asm"],
                 decompile_asm=shuffled_generation_rewards[i]["generated_func_asm"],
                 opt_level=optimization_level,
+                goal_condition_label=shuffled_generation_rewards[i]["goal_condition_label"],
             )
             
             for prompt_name, prompt in prompt_variants.items():
@@ -502,6 +531,11 @@ def process_row(row: dict, config: Config) -> dict:
                     "completion": target_data,
                     "completion_reward": 1.0,  # Ground truth gets perfect reward
                     "base_generation_reward": shuffled_generation_rewards[i]["reward"],  # Reward of the base generation being edited
+                    "io_percentage": shuffled_generation_rewards[i]["io_percentage"],
+                    "io_correct": shuffled_generation_rewards[i]["io_correct"],
+                    "asm_dist": shuffled_generation_rewards[i]["asm_dist"],
+                    "c_dist": shuffled_generation_rewards[i]["c_dist"],
+                    "base_generation_goal_condition_label": shuffled_generation_rewards[i]["goal_condition_label"],
                 })    
             
             c_dist_variants = generate_c_dist_prompt_variants(
@@ -517,6 +551,8 @@ def process_row(row: dict, config: Config) -> dict:
                     "text": prompt, 
                     "target": shuffled_generation_rewards[i]["c_dist"]
                 })
+                
+       
             
         if (shuffled_generation_rewards[i]["asm_dist"] != 0.0 and 
             isinstance(shuffled_generation_rewards[i]["generated_func_asm"], str) and shuffled_generation_rewards[i]["generated_func_asm"] and
@@ -534,6 +570,48 @@ def process_row(row: dict, config: Config) -> dict:
                     "text": prompt,
                     "target": shuffled_generation_rewards[i]["io_percentage"]
                 })
+                
+     ## 
+    descending_generation_rewards = deepcopy(shuffled_generation_rewards)
+    descending_generation_rewards.sort(key=lambda x: x["reward"], reverse=True)
+    descending_generation_rewards.insert(0, {
+        "generation": target_data,
+        "reward": 1.0,
+        "is_reference": True, 
+        "goal_condition_label": "Exact Bytewise Match, Fully Idiomatic", 
+        "asm_dist": 0, 
+        "io_percentage": 100.0, 
+    })
+    for i, target_generation_rewards_dict in enumerate(descending_generation_rewards[:-1]):
+        # randomly sample a potentially worse generation to pair with
+        input_generation_rewards_dict = random.choice(descending_generation_rewards[i+1:])
+        
+        goal_condition_edit_prompt = edit_create_prompt(
+            decompiled_input = input_generation_rewards_dict["generation"], 
+            ghidra_input = input_data, 
+            opt_level = optimization_level, 
+            goal_condition_label = target_generation_rewards_dict["goal_condition_label"],
+        )
+        #  "prompt": prompt,
+        #             "completion": target_data,
+        #             "completion_reward": 1.0,  # Ground truth gets perfect reward
+        #             "base_generation_reward": shuffled_generation_rewards[i]["reward"],  # Reward of the base generation being edited
+        #             "io_percentage": shuffled_generation_rewards[i]["io_percentage"],
+        #             "io_correct": shuffled_generation_rewards[i]["io_correct"],
+        #             "asm_dist": shuffled_generation_rewards[i]["asm_dist"],
+        #             "c_dist": shuffled_generation_rewards[i]["c_dist"],
+        #             "base_generation_goal_condition_label": shuffled_generation_rewards[i]["goal_condition_label"],
+        prompt_completion_output_dict["edit_with_ghidra_goal_condition_label"].append({
+            "prompt": goal_condition_edit_prompt, 
+            "completion": target_generation_rewards_dict["generation"], 
+            "is_reference": target_generation_rewards_dict.get("is_reference", False), 
+            "completion_reward": target_generation_rewards_dict["reward"], 
+            "base_reward": input_generation_rewards_dict["reward"], 
+            "base_generation_goal_condition_label": input_generation_rewards_dict["goal_condition_label"],
+            "completion_goal_condition_label": target_generation_rewards_dict["goal_condition_label"], 
+            "input_io_percentage": input_generation_rewards_dict["io_percentage"], 
+            
+        })
                 
     if config.corrupt_asm_pairs: 
         correct_generation_rewards = [item for item in generation_rewards if item["io_correct"] and isinstance(item["generated_func_asm"], str) and item["generated_func_asm"] and isinstance(item["reference_func_asm"], str) and item["reference_func_asm"]]
@@ -587,7 +665,7 @@ def process_row(row: dict, config: Config) -> dict:
     ## by dynamically checking the decompiled outputs for equivalence 
     equiv_pairs = []
     inequiv_pairs = []
-    if config.aug_asm_pairs:
+    if config.aug_asm_pairs: 
         for i in range(len(generation_rewards)):
             for j in range(i+1, len(generation_rewards)):
                 item_i = generation_rewards[i]
@@ -601,12 +679,16 @@ def process_row(row: dict, config: Config) -> dict:
                 gen_j = item_j["generation"]
                 if not isinstance(asm_i, str) or not isinstance(asm_j, str) or not asm_i or not asm_j or asm_i == asm_j:
                     continue
-                decompiled_output_i = item_i.get("decompiled_output", {})
-                decompiled_output_j = item_j.get("decompiled_output", {})
+                decompiled_output_i = item_i.get("decompiled_output")
+                decompiled_output_j = item_j.get("decompiled_output")
+                # Skip if either decompiled output is missing or not a dict
+                if not isinstance(decompiled_output_i, dict) or not isinstance(decompiled_output_j, dict):
+                    continue
                 combined_keys = set(decompiled_output_i.keys()) | set(decompiled_output_j.keys())
                 correct = 0; total = len(combined_keys); 
                 if total == 0:
-                    raise ValueError(f"No shared decompiled output keys found for generations; {item_i} and {item_j}")
+                    # No keys to compare, skip this pair
+                    continue
                 for key in combined_keys:
                     if key not in decompiled_output_i or key not in decompiled_output_j:
                         continue
@@ -686,10 +768,15 @@ def process_row(row: dict, config: Config) -> dict:
         correct_permutations = [permutation for permutation in all_permutations if permutation[0]["io_correct"]]
         len_incorrect = len(incorrect_permutations)
         len_correct = len(correct_permutations)
-        if len_incorrect < config.n_edit_preference_pairs_incorrect_ratio * len_correct:
-            n_incorrect = int(config.n_edit_preference_pairs_incorrect_ratio * len_correct) - len_incorrect
-            all_permutations = correct_permutations + incorrect_permutations[:n_incorrect]
-            
+        total_len = len_incorrect + len_correct
+        # if len_incorrect < config.n_edit_preference_pairs_incorrect_ratio * len_correct:
+        #     n_incorrect = int(config.n_edit_preference_pairs_incorrect_ratio * len_correct) - len_incorrect
+        #     all_permutations = correct_permutations + incorrect_permutations[:n_incorrect]
+        if len_incorrect < (config.n_edit_preference_pairs_incorrect_ratio * total_len):
+            new_total = math.ceil(len_incorrect / config.n_edit_preference_pairs_incorrect_ratio)
+            n_correct = new_total - len_incorrect
+            correct_permutations = correct_permutations[:n_correct]
+            all_permutations = correct_permutations + incorrect_permutations
         
         for permutation in all_permutations:
             item_i, item_j, item_k = permutation[0], permutation[1], permutation[2]
@@ -716,9 +803,12 @@ def process_row(row: dict, config: Config) -> dict:
         correct_permutations = [permutation for permutation in all_permutations if permutation[0]["io_correct"]]
         len_incorrect = len(incorrect_permutations)
         len_correct = len(correct_permutations)
-        if len_incorrect < config.n_edit_preference_pairs_incorrect_ratio * len_correct:
-            n_incorrect = int(config.n_edit_preference_pairs_incorrect_ratio * len(all_permutations)) - len_incorrect
-            all_permutations = correct_permutations + incorrect_permutations[:n_incorrect]
+        total_len = len_incorrect + len_correct
+        if len_incorrect < (config.n_edit_preference_pairs_incorrect_ratio * total_len):
+            new_total = math.ceil(len_incorrect / config.n_edit_preference_pairs_incorrect_ratio)
+            n_correct = new_total - len_incorrect
+            correct_permutations = correct_permutations[:n_correct]
+            all_permutations = correct_permutations + incorrect_permutations
         
         random.shuffle(all_permutations)
         
@@ -773,25 +863,18 @@ def main(config: Config):
     
     input_files = config.get_input_files()
     optimization_levels = config.get_optimization_levels()
+    input_columns = config.get_input_columns()
     splits = config.get_splits()
-    input_dfs = []
-    for input_file, optimization_level, split in zip(input_files, optimization_levels, splits):
-        # input_dfs.append(pd.read_json(input_file, lines=True))
-        df = pd.read_json(input_file, lines=True)
-        df["optimization_level"] = optimization_level
-        df["split"] = split
-        input_dfs.append(df)
     
-    # concatenate all input dfs 
-    input_df = pd.concat(input_dfs)
-    input_df = input_df[input_df[config.results_column] != {}]
-    
+    # Initialize global results dictionary
     all_dfs = {}
     if not config.asm_diff_only:
         for k in ["prompt_only", "prompt_completion", "preference"]: 
             all_dfs[k] = {}
-            for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]:
+            for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]: 
                 all_dfs[k][split] = []
+            if k == "prompt_completion": 
+                all_dfs[k]["edit_with_ghidra_goal_condition_label"] = []
                 
         all_dfs["c_dist"] = {}
         for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
@@ -801,32 +884,86 @@ def main(config: Config):
     for split in ["raw_asm", "asm_diff", "asm_diff_with_ghidra"]:
         all_dfs["asm_diff"][split] = []
     
-    rows = input_df.to_dict(orient="records")
-    if config.start_from:
-        rows = rows[config.start_from:]
-    if config.limit:
-        rows = rows[:config.limit]
-    with tqdm_joblib(tqdm(total=len(rows), desc="Processing samples", file=sys.stderr)) as pbar:
-        results = Parallel(n_jobs=config.n_jobs, prefer="processes")(delayed(process_row)(row, config) for row in rows)
-        
-    for prompt_only_output_dict, prompt_completion_output_dict, preference_output_dict, c_dist_output_dict, asm_diff_output_dict in results:
-        if not config.asm_diff_only:
-            for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]:
-                all_dfs["prompt_only"][split].extend(prompt_only_output_dict[split])
-                all_dfs["prompt_completion"][split].extend(prompt_completion_output_dict[split])
-                all_dfs["preference"][split].extend(preference_output_dict[split])
-            for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
-                all_dfs["c_dist"][split].extend(c_dist_output_dict[split])
-        for split in ["raw_asm", "asm_diff", "asm_diff_with_ghidra"]:
-            all_dfs["asm_diff"][split].extend(asm_diff_output_dict[split])
+    # Outer loop: process each input file separately
+    load_args = list(zip(input_files, optimization_levels, input_columns, splits))
+    total_rows_processed = 0
     
-                
+    for file_idx, (input_file, optimization_level, input_column, split) in enumerate(load_args):
+        logger.info(f"Processing file {file_idx + 1}/{len(load_args)}: {input_file}")
+        
+        # Load single dataframe
+        logger.info(f"Loading {input_file}...")
+        df = pd.read_json(input_file, lines=True)
+        df["optimization_level"] = optimization_level
+        df["input_column_name"] = input_column
+        df["split"] = split
+        logger.info(f"Loaded {input_file} with {len(df)} rows")
+        
+        # Filter rows
+        df = df[df[config.results_column] != {}]
+        logger.info(f"Rows after filtering: {len(df)}")
+        
+        if len(df) == 0:
+            logger.warning(f"No valid rows in {input_file}, skipping...")
+            continue
+        
+        # Convert to list of dicts
+        rows = df.to_dict(orient="records")
+        del df  # Free memory immediately
+        
+        # Apply start_from and limit if this is the first file
+        if file_idx == 0 and config.start_from:
+            rows = rows[config.start_from:]
+        if config.limit and total_rows_processed + len(rows) > config.limit:
+            rows = rows[:config.limit - total_rows_processed]
+        
+        if len(rows) == 0:
+            logger.info(f"No rows to process for {input_file} after applying limits")
+            continue
+            
+        logger.info(f"Processing {len(rows)} rows from {input_file}...")
+        
+        # Inner loop: process rows in parallel
+        with tqdm_joblib(tqdm(total=len(rows), desc=f"Processing {input_file}", file=sys.stderr)) as pbar:
+            results = Parallel(n_jobs=config.n_jobs, prefer="processes")(
+                delayed(process_row)(row, config) for row in rows
+            )
+        
+        del rows  # Free memory
+        total_rows_processed += len(results)
+        
+        # Collect results from this dataframe
+        for prompt_only_output_dict, prompt_completion_output_dict, preference_output_dict, c_dist_output_dict, asm_diff_output_dict in results:
+            if not config.asm_diff_only:
+                for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]: 
+                    all_dfs["prompt_only"][split].extend(prompt_only_output_dict[split])
+                    all_dfs["prompt_completion"][split].extend(prompt_completion_output_dict[split])
+                    all_dfs["preference"][split].extend(preference_output_dict[split])
+                all_dfs["prompt_completion"]["edit_with_ghidra_goal_condition_label"].extend(prompt_completion_output_dict["edit_with_ghidra_goal_condition_label"])
+                for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:
+                    all_dfs["c_dist"][split].extend(c_dist_output_dict[split])
+            for split in ["raw_asm", "asm_diff", "asm_diff_with_ghidra"]:
+                all_dfs["asm_diff"][split].extend(asm_diff_output_dict[split])
+        
+        del results  # Free memory
+        logger.info(f"Completed processing {input_file}. Total rows processed so far: {total_rows_processed}")
+        
+        # Stop if we've reached the limit
+        if config.limit and total_rows_processed >= config.limit:
+            logger.info(f"Reached limit of {config.limit} rows, stopping...")
+            break
+    
+    # Save all aggregated results
+    logger.info(f"Saving results from {total_rows_processed} total processed rows...")
+    
     if not config.asm_diff_only:
         for k in ["prompt_only", "prompt_completion", "preference"]:
             for split in ["decompile", "basic_edit", "edit_with_ghidra", "edit_asm", "edit_asm_compiler_errors", "edit_asm_c_dist"]:
                 df = pd.DataFrame(all_dfs[k][split])
                 df.to_json(os.path.join(config.output_directory, f"{split}_{k}.jsonl"), orient="records", lines=True)
                 logger.info(f"Saved {split}_{k}.jsonl with {len(df)} rows")
+        df = pd.DataFrame(all_dfs["prompt_completion"]["edit_with_ghidra_goal_condition_label"]) 
+        df.to_json(os.path.join(config.output_directory, "edit_with_ghidra_goal_condition_label_prompt_completion.jsonl"), orient="records", lines=True)
         
         # Handle c_dist datasets separately
         for split in ["ghidra_and_decompiled", "ghidra_and_decompiled_asm_diff"]:

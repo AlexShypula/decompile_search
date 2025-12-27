@@ -128,7 +128,8 @@ def _edit_create_prompt(decompiled_input: str,
                               asm_diff: Optional[str] = None, 
                               opt_level: Optional[str] = None, 
                               compiler_errors: Optional[str] = None, 
-                              c_dist: Optional[float] = None) -> str:
+                              c_dist: Optional[float] = None, 
+                              goal_condition_label: Optional[str] = None) -> str:
     """Create a prompt for the LLM based on input type - exactly matching original research"""
     if asm_diff and (reference_asm is None or opt_level is None): 
         raise ValueError("reference_asm and opt_level are required if asm_diff is provided")
@@ -153,6 +154,8 @@ def _edit_create_prompt(decompiled_input: str,
     if c_dist: 
         prompt += "\n# This is the idiomaticness of the decompiled code:\n"
         prompt += c_dist.strip()
+    if goal_condition_label:
+        prompt += f"\n# Decompile Level to Achieve: {goal_condition_label}\n"
         
     return prompt
 
@@ -167,7 +170,8 @@ def edit_create_prompt(decompiled_input: str,
                               decompile_asm: Optional[str] = None, 
                               opt_level: Optional[str] = None, 
                               compiler_errors: Optional[str] = None, 
-                              c_dist: Optional[float] = None) -> str:
+                              c_dist: Optional[float] = None, 
+                              goal_condition_label: Optional[str] = None) -> str:
     """Create a prompt for the LLM based on input type - exactly matching original research"""
     if decompile_asm and (opt_level is None or reference_asm is None): 
         raise ValueError("opt_level and reference_asm are required if decompile_asm is provided")
@@ -179,7 +183,7 @@ def edit_create_prompt(decompiled_input: str,
     else: 
         asm_diff = None
         
-    prompt = _edit_create_prompt(decompiled_input, ghidra_input, reference_asm, asm_diff, opt_level, compiler_errors, c_dist)
+    prompt = _edit_create_prompt(decompiled_input, ghidra_input, reference_asm, asm_diff, opt_level, compiler_errors, c_dist, goal_condition_label)
     
     return prompt
 
