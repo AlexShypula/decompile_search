@@ -74,6 +74,15 @@ DECOMPILED_HEADER_LINES_TO_REMOVE = ['typedef unsigned char undefined;',
  'typedef unsigned char bool;',
  '#endif']
 
+
+PSYCHE_C_REDUNDANT_DEPS = ['#define NULL ((void*)0)', 
+'typedef unsigned long size_t;  // Customize by platform.', 
+'typedef long intptr_t; typedef unsigned long uintptr_t;', 
+'typedef long scalar_t__;  // Either arithmetic or pointer type.', 
+'/* By default, we understand bool (as a convenience). */', 
+'typedef int bool;', '#define false 0', '#define true 1']
+
+
 def clean_decompiled_header(decompiled_header: str) -> str:
     """Clean the decompiled header"""
     ## first remove comments
@@ -331,9 +340,30 @@ def decomp_header_source_prompt(decompiled_header: str, decompiled_source: str) 
     return prompt
 
 
+def clean_redundant_deps(header: str) -> str:
+    """Clean the redundant dependencies"""
+    new_lines = []
+    for line in header.split("\n"):
+        if line.strip() in PSYCHE_C_REDUNDANT_DEPS:
+            continue
+        else:
+            new_lines.append(line)
+    return "\n".join(new_lines)
+
+
+def add_psyche_c_deps(header: str) -> str:
+    """Add the psyche c dependencies to the header"""
+    new_deps = "\n".join(PSYCHE_C_REDUNDANT_DEPS)
+    return f"{new_deps}\n{header}"
+
+
 def build_header_source_target(header: str, source: str, 
-                             strategy: str = "deps_first") -> str:
+                             strategy: str = "deps_first", 
+                             remove_redundant_deps: bool = False) -> str:
     assert strategy in ["deps_first", "source_first", "serialize_dict"] 
+    
+    if remove_redundant_deps:
+        header = clean_redundant_deps(header)
     
     match strategy:
         case "deps_first":
