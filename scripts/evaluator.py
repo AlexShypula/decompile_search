@@ -34,6 +34,7 @@ from tqdm import tqdm
 import contextlib
 import random
 import copy
+from src.utils.prompt import split_header_source_pair, add_psyche_c_deps
 
 # Add the src directory to the path to import ExebenchEvaluator
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
@@ -83,6 +84,8 @@ class EvalConfig:
     skip_execution: bool = False 
     eval_stripped_bytes: bool = True 
     function_name_strategy: str = "reference"
+    extract_deps_strategy: str = None
+    add_psyche_c_deps: bool = False
     
 def process_row(row, args: EvalConfig):
     reference_output = row.get("reference_output")
@@ -100,6 +103,12 @@ def process_row(row, args: EvalConfig):
         try:
             # import pdb; pdb.set_trace()
             evaluator = ExebenchEvaluator(row, save_cache=args.save_cache)
+            if args.extract_deps_strategy:
+                deps, gen = split_header_source_pair(gen, args.extract_deps_strategy)
+            else: 
+                deps = None
+            if args.add_psyche_c_deps:
+                deps = add_psyche_c_deps(deps)
             eval_result = evaluator.evaluate(
                 decompiled_func=gen,
                 reference_output=reference_output,
@@ -108,6 +117,7 @@ def process_row(row, args: EvalConfig):
                 skip_execution=args.skip_execution,
                 eval_stripped_bytes=args.eval_stripped_bytes,
                 function_name_strategy=args.function_name_strategy,
+                override_deps=deps,
             )
             compilation_failed = eval_result.get("compilation_failed", False)
             run_failed = eval_result.get("run_failed", False)
@@ -355,6 +365,7 @@ save_filtered_results: false
     logger.info(f"shuffle: {args.shuffle}")
     logger.info(f"skip_execution: {args.skip_execution}")
     logger.info(f"eval_stripped_bytes: {args.eval_stripped_bytes}")
+    logger.info(f"extract_deps_strategy: {args.extract_deps_strategy}")
 
     # Load input JSONL
     logger.info("Loading input JSONL...")

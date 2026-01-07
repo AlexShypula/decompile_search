@@ -76,6 +76,7 @@ class Config:
     start_from: Optional[int] = None
     limit: Optional[int] = None
     debug: bool = False
+    clean_redundant_deps: bool = False
     
     def _resolve_unions(self, value: Union[str, List[str]]) -> List[str]:
         if isinstance(value, str):
@@ -112,9 +113,9 @@ def process_row(row: dict, config: Config) -> dict:
         decompiled_header, decompiled_source = extract_input_data_and_header(row, input_column)
         prompt = decomp_header_source_prompt(decompiled_header, decompiled_source)
         
-        deps_first_target = build_header_source_target(deps, func_def, "deps_first")
-        source_first_target = build_header_source_target(deps, func_def, "source_first")
-        serialize_dict_target = build_header_source_target(deps, func_def, "serialize_dict")
+        deps_first_target = build_header_source_target(deps, func_def, "deps_first", config.clean_redundant_deps)
+        source_first_target = build_header_source_target(deps, func_def, "source_first", config.clean_redundant_deps)
+        serialize_dict_target = build_header_source_target(deps, func_def, "serialize_dict", config.clean_redundant_deps)
         
         deps_first_examples.append({
             "prompt": prompt,
