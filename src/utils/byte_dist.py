@@ -7,7 +7,7 @@ import shlex
 import subprocess
 import tempfile
 import tree_sitter_c as tsc
-from tree_sitter import Language, Parser
+from tree_sitter import Language, Parser, Node
 
 
 C_LANGUAGE = Language(tsc.language())
@@ -490,13 +490,13 @@ def predict(target_bytes, source, compiler, flags, disasm_arch, disasm_options):
 
 
 
-def get_function_name_from_declarator(node, source: bytes) -> str | None:
+def get_function_name_from_declarator(node, source: bytes) -> tuple[str, Node] | tuple[None, None]:
     """Recursively extract identifier from any declarator type."""
     if node is None:
-        return None
+        return None, None
     
     if node.type == "identifier":
-        return source[node.start_byte:node.end_byte].decode()
+        return source[node.start_byte:node.end_byte].decode(), node
     
     # Try the declarator field first (handles function_declarator, pointer_declarator, etc.)
     decl = node.child_by_field_name("declarator")
@@ -506,15 +506,15 @@ def get_function_name_from_declarator(node, source: bytes) -> str | None:
     # Fallback: search children for identifier
     for child in node.children:
         if child.type == "identifier":
-            return source[child.start_byte:child.end_byte].decode()
+            return source[child.start_byte:child.end_byte].decode(), child
     
     # Last resort: recurse into all children
     for child in node.children:
-        result = get_function_name_from_declarator(child, source)
+        result, found_node = get_function_name_from_declarator(child, source)
         if result:
-            return result
+            return result, found_node
     
-    return None
+    return None, None
 
 
 def get_full_function_name(source_code: bytes, strict: bool = False) -> str | None:
@@ -557,7 +557,7 @@ def get_full_function_name(source_code: bytes, strict: bool = False) -> str | No
             if declarator is not None and declarator.has_error:
                 continue
             
-            name = get_function_name_from_declarator(declarator, source_code)
+            name, _ = get_function_name_from_declarator(declarator, source_code)
             if name:
                 function_names.append(name)
     
@@ -569,3 +569,61 @@ def get_full_function_name(source_code: bytes, strict: bool = False) -> str | No
         # Multiple definitions found — return first, or raise, depending on your needs
         print(f"Warning: found {len(function_names)} function definitions: {function_names}")
         return function_names[0]
+
+
+
+def replace_function_name(source_code: bytes, new_function_name: str, strict: bool = False) -> tuple[str, str | None]:
+    """
+    Replace the function name in a C source file with a new name.
+    
+    Args:
+        source_code: C source code as bytes
+        new_function_name: The new function name to use
+        strict: If True, return None on any parse errors. If False, attempt recovery.
+    
+    Returns:
+        Tuple of (new_source_code, old_function_name). If no function found, returns
+        (original_source_code, None). Returns None only on parse failure.
+    """
+    try:
+        tree = parser.parse(source_code)
+    except Exception as e:
+        print(f"Parse failed: {e}")
+        return None
+    
+    if tree is None or tree.root_node is None:
+        return None
+    
+    if strict and tree.root_node.has_error:
+        return None
+
+    function_names = []
+    
+    for node in tree.root_node.children:
+        if node.type == "ERROR":
+            continue
+        
+        if node.type == "function_definition":
+            declarator = node.child_by_field_name("declarator")
+            
+            # In strict mode, skip functions with any errors
+            # In non-strict mode, only skip if the declarator itself has errors
+            # (allows extracting names even if the function body has parse errors)
+            if strict and node.has_error:
+                continue
+            if declarator is not None and declarator.has_error:
+                continue
+            
+            name, declarator_node = get_function_name_from_declarator(declarator, source_code)
+            if name:
+                function_names.append((name, declarator_node))
+    
+    if len(function_names) == 0:
+        return source_code.decode(), None
+    else: 
+        if len(function_names) > 1: 
+            print(f"Warning: found {len(function_names)} function definitions, only replacing the first one")
+        old_name, declarator_node = function_names[0]
+        new_source_code = source_code[:declarator_node.start_byte] + new_function_name.encode() + source_code[declarator_node.end_byte:]
+        return new_source_code.decode(), old_name
+    
