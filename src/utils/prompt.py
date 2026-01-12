@@ -404,3 +404,32 @@ def reformat_header_source_pair(header_source_pair: str,
                 return header_source_pair
         case _:
             raise ValueError(f"Invalid strategy: {strategy}")
+        
+def modify_prompt_for_udt(prompt: str): 
+    new_prompt = f"#Decompile for UDT\n{prompt}"
+    return new_prompt
+
+
+def split_header_source_pair(header_source_pair: str, strategy: str = "deps_first") -> str:
+    assert strategy in ["deps_first", "source_first", "serialize_dict"] 
+    match strategy:
+        case "deps_first":
+            try: 
+                return header_source_pair.split("// Deps\n")[0], header_source_pair.split("// Deps\n")[1]
+            except Exception as e:
+                logger.warning(f"Failed to split header_source_pair: {traceback.format_exc()}")
+                return "", header_source_pair
+        case "source_first":
+            try: 
+                return header_source_pair.split("// Source\n")[0], header_source_pair.split("// Source\n")[1]
+            except Exception as e:
+                logger.warning(f"Failed to split header_source_pair: {traceback.format_exc()}")
+                return "", header_source_pair
+        case "serialize_dict":
+            try: 
+                return json.loads(header_source_pair)
+            except Exception as e:
+                logger.warning(f"Failed to split header_source_pair: {traceback.format_exc()}")
+                return "", header_source_pair
+        case _:
+            raise ValueError(f"Invalid strategy: {strategy}")
