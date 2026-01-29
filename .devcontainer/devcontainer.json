@@ -24,6 +24,7 @@
   // Use 'forwardPorts' to make a list of ports inside the container available locally
   // "forwardPorts": [8888],
   // Use 'postCreateCommand' to run commands after the container is created
+  // "postCreateCommand": "git submodule update --init --recursive && (test -d /workspaces/decompile_search/data/exebench || git clone https://github.com/jordiae/exebench /workspaces/decompile_search/data/exebench)",
   "postCreateCommand": "git submodule update --init --recursive && (test -d /workspaces/decompile_search/data/exebench || git clone https://github.com/jordiae/exebench /workspaces/decompile_search/data/exebench)",
   // Run as a non-root user (if you uncommented the USER line in Dockerfile)
   // "remoteUser": "vscode",
