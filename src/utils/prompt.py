@@ -331,12 +331,14 @@ def extract_c_function(response: str, stop_sequences: List[str] = None) -> str:
     return response.strip()
 
 
-def decomp_header_source_prompt(decompiled_header: str, decompiled_source: str) -> str:
+def decomp_header_source_prompt(decompiled_header: str, decompiled_source: str, goal_condition_label: Optional[str] = None) -> str:
     prompt = "# This is the decompiled header:\n"
     prompt += decompiled_header.strip() + "\n"
     prompt += "# This is the decompiled source:\n"
     prompt += decompiled_source.strip() + "\n"
     prompt += "\n# What is the source code?\n"
+    if goal_condition_label:
+        prompt += f"# Goal Condition Label: {goal_condition_label}\n"
     return prompt
 
 
@@ -410,26 +412,35 @@ def modify_prompt_for_udt(prompt: str):
     return new_prompt
 
 
-def split_header_source_pair(header_source_pair: str, strategy: str = "deps_first") -> str:
+def split_header_source_pair(header_source_pair: str, strategy: str = "deps_first", verbose: bool = False) -> str:
     assert strategy in ["deps_first", "source_first", "serialize_dict"] 
     match strategy:
         case "deps_first":
             try: 
-                return header_source_pair.split("// Deps\n")[0], header_source_pair.split("// Deps\n")[1]
+                return header_source_pair.split("// Source\n")[0], header_source_pair.split("// Source\n")[1]
             except Exception as e:
-                logger.warning(f"Failed to split header_source_pair: {traceback.format_exc()}")
+                if verbose:
+                    logger.warning(f"Failed to split header_source_pair: for header_source_pair: {header_source_pair} with traceback: {traceback.format_exc()}")
                 return "", header_source_pair
         case "source_first":
             try: 
-                return header_source_pair.split("// Source\n")[0], header_source_pair.split("// Source\n")[1]
+                return header_source_pair.split("// Deps\n")[1], header_source_pair.split("// Deps\n")[0]
             except Exception as e:
-                logger.warning(f"Failed to split header_source_pair: {traceback.format_exc()}")
+                if verbose:
+                    logger.warning(f"Failed to split header_source_pair: for header_source_pair: {header_source_pair} with traceback: {traceback.format_exc()}")
                 return "", header_source_pair
         case "serialize_dict":
             try: 
                 return json.loads(header_source_pair)
             except Exception as e:
-                logger.warning(f"Failed to split header_source_pair: {traceback.format_exc()}")
+                if verbose:
+                    logger.warning(f"Failed to split header_source_pair: for header_source_pair: {header_source_pair} with traceback: {traceback.format_exc()}")
                 return "", header_source_pair
         case _:
             raise ValueError(f"Invalid strategy: {strategy}")
+        
+## From Idioms: https://github.com/squaresLab/idioms/blob/master/idioms/hf.py#L47-L48        
+DECOMPILED_ORIG_SEP = "@@"
+
+def decomp_create_idioms_prompt(canon_decompiled_code: str) -> str: 
+    return canon_decompiled_code + DECOMPILED_ORIG_SEP 

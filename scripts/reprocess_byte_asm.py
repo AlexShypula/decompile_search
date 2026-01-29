@@ -53,6 +53,7 @@ class Config:
     start_from: Optional[int] = None
     limit: Optional[int] = None
     debug: bool = False
+    generations_column: str = "generations"
     
     def _resolve_unions(self, value):
         if isinstance(value, str):
@@ -119,20 +120,32 @@ def process_row(row, config):
         for idx, result_dict in row["results"].items():
             new_result = copy.deepcopy(result_dict)
             
-            decompiled_func = new_result["generated_func"]
+            extracted_decompiled_func = new_result["generated_func"]
+            matching_generation = row[config.generations_column][int(idx)]
+            assert extracted_decompiled_func in matching_generation, f"Extracted decompiled function {extracted_decompiled_func} is not in matching generation {matching_generation}"
             
             for optimization_level in config.optimization_levels:
                 if config.use_ref_deps:
                     object_byte_dict = ee.obtain_object_bytes(
-                        decompiled_func=decompiled_func,
+                        decompiled_func=extracted_decompiled_func,
                         compiler_flags=f"{config.compiler_flags} {optimization_level}", 
                         eval_stripped_bytes=True,
-                        override_deps=None,
+                        use_exebench_deps=True,
+                        # override_deps=None,
                         return_disassembly=True, 
                         override_func_name=row["fname"]
                     )
                 else:
-                    raise NotImplementedError("Not implemented to use ref deps")
+                    # use the full matching generation which should contain the deps; whereas deps may not be saved in the result 
+                    object_byte_dict = ee.obtain_object_bytes(
+                        decompiled_func=matching_generation,
+                        compiler_flags=f"{config.compiler_flags} {optimization_level}", 
+                        eval_stripped_bytes=True,
+                        use_exebench_deps=False, 
+                        # override_deps=None,
+                        return_disassembly=True, 
+                        override_func_name=row["fname"]
+                    )
                 
                 new_result[f"object_compilation_failed_{optimization_level}"] = object_byte_dict["compilation_failed"]
                 new_result[f"object_compilation_errors_{optimization_level}"] = object_byte_dict["compilation_errors"]

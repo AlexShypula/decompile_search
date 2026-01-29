@@ -42,11 +42,32 @@ import traceback
 import copy
 import yaml
 from dataclasses import dataclass, field
-from src.utils.prompt import clean_decompiled_source, clean_decompiled_header, decomp_header_source_prompt, build_header_source_target, decomp_create_prompt, extract_c_function
+from src.utils.prompt import (edit_create_prompt, clean_redundant_deps, clean_decompiled_source, 
+                              clean_decompiled_header, decomp_header_source_prompt, 
+                              build_header_source_target, decomp_create_prompt, 
+                              extract_c_function, decomp_create_idioms_prompt, 
+                              )
 from scripts.create_base_training_pairs import extract_input_data_and_header
 
 from src.models.vllm_sampler import VLLMSampler
 from tqdm import tqdm
+
+
+def process_generation_for_logprobs(output): 
+    # token_ids = deepcopy(outputs[0].outputs[0].token_ids)
+    # log_probs = outputs[0].outputs[0].logprobs
+    token_ids = output.token_ids
+    log_probs = output.logprobs
+    token_log_probs = []
+    for gen_logprob in log_probs:
+        actual_token_id = token_ids.pop(0)
+        for token_id, logprob in gen_logprob.items():
+            if token_id == actual_token_id:
+                token_log_probs.append((logprob.logprob, logprob.decoded_token))
+    token_log_probs
+    cumulative_logprob = output.cumulative_logprob
+    token_length = len(output.token_ids)
+    return {"token_log_probs": token_log_probs, "cumulative_logprob": cumulative_logprob, "token_length": token_length}
 
 
 def setup_logging(debug=False, log_file=None):
@@ -76,6 +97,8 @@ def prepare_batch_inputs(
     samples: List[Dict[str, Any]], 
     input_column: str, 
     opt_level: str = "O0", 
+    do_edit_prompt: bool = False,
+    input_generation_column: str = "generations"
 ) -> List[Dict[str, Any]]:
     """Prepare all inputs for batch processing"""
     
@@ -83,6 +106,7 @@ def prepare_batch_inputs(
     batch_inputs = []
     
     for i, sample in enumerate(samples):
+        header = None
         try:
             # Extract input data based on column specification
             input_data = None
@@ -103,6 +127,15 @@ def prepare_batch_inputs(
                         header = clean_decompiled_header(header)
                     else: 
                         header = ""
+                        
+            # elif input_column == "hex-rays": 
+            elif "hex-rays" in input_column:
+                input_data = sample.get(input_column, "")
+                input_type = "hex-rays"
+                if input_data is None or input_data == "":
+                    logger.warning(f"Could not extract input data from sample {i} column '{input_column}'")
+                    input_data = ""
+                
             elif input_column == "disassembly":
                 input_data = sample.get("disassembly", "")
                 input_type = "disassembly"
@@ -115,6 +148,19 @@ def prepare_batch_inputs(
             if not input_data:
                 logger.warning(f"Could not extract input data from sample {i} column '{input_column}'")
                 continue
+            
+            if do_edit_prompt:
+                assert input_generation_column is not None and input_generation_column in sample.keys(), f"Input generation column {input_generation_column} not found in sample"
+                generated_decompiled_source = sample[input_generation_column]
+                if isinstance(generated_decompiled_source, list):
+                    generated_decompiled_source = generated_decompiled_source[0]
+                elif isinstance(generated_decompiled_source, str):
+                    pass
+                else:
+                    raise ValueError(f"Generated decompiled source is not a string or list")
+                
+            else: 
+                generated_decompiled_source = None
             
             # prompt formatting is done in the VLLM sampler
             # input_data = decomp_create_prompt(input_data, input_type, opt_level)
@@ -135,7 +181,8 @@ def prepare_batch_inputs(
                 "input_type": input_type,
                 "opt_level": opt_level,
                 "func_name": func_name,
-                "func_signature": func_signature
+                "func_signature": func_signature, 
+                "generated_decompiled_source": generated_decompiled_source
             })
             
             batch_inputs.append(new_batch_input)
@@ -155,18 +202,40 @@ def run_batch_inference_iterative(
     num_samples: int = None,
     max_batch_size: int = None,
     add_header_to_prompt: bool = False,
+    do_edit_prompt: bool = False,
+    do_stripped_edit_prompt: bool = False,
+    output_column: str = "generations",
+    cleaned_output_column: str = "cleaned_generations",
+    do_idioms_prompt: bool = False,
 ) -> List[Dict[str, Any]]:
     """Run batch inference using vLLM with iterative batching to avoid OOM"""
     
     logger = logging.getLogger(__name__)
     
+    if do_idioms_prompt:
+        assert do_stripped_edit_prompt == False, "do_stripped_edit_prompt and do_idioms_prompt cannot be True at the same time"
+        assert add_header_to_prompt == False, "add_header_to_prompt and do_idioms_prompt cannot be True at the same time"
+        assert do_edit_prompt == False, "do_edit_prompt and do_idioms_prompt cannot be True at the same time"
+    
     # Create prompts for batch processing
     prompts = []
     for batch_input in batch_inputs:
-        if add_header_to_prompt:
-            prompt = decomp_header_source_prompt(batch_input["header"], batch_input["input_data"])
-        else:
-            prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
+        if do_edit_prompt:
+            if do_stripped_edit_prompt or add_header_to_prompt:
+                ghidra_header_source = decomp_header_source_prompt(batch_input["header"], batch_input["input_data"])
+                cleaned_generation = clean_redundant_deps(batch_input["generated_decompiled_source"])
+                prompt = edit_create_prompt(decompiled_input = cleaned_generation, 
+                    ghidra_input=ghidra_header_source)
+            else:
+                prompt = edit_create_prompt(decompiled_input = batch_input["generated_decompiled_source"], 
+                    ghidra_input=batch_input["input_data"])
+        else: 
+            if add_header_to_prompt:
+                prompt = decomp_header_source_prompt(batch_input["header"], batch_input["input_data"])
+            elif do_idioms_prompt:
+                prompt = decomp_create_idioms_prompt(batch_input["input_data"])
+            else:
+                prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
         prompts.append(prompt)
     
     logger.info(f"Running batch inference on {len(prompts)} prompts ({len(batch_inputs)} samples)")
@@ -190,6 +259,7 @@ def run_batch_inference_iterative(
     for prompt_idx, input_dict in enumerate(batch_inputs):
         generations = []
         extracted_functions = []
+        logprobs = []
         final_dict = copy.deepcopy(input_dict)
         
         # Collect outputs from all iterations for this prompt
@@ -202,13 +272,17 @@ def run_batch_inference_iterative(
             # Fix variable name collision: use output_idx instead of i
             _generations = [prompt_output.outputs[output_idx].text for output_idx in range(len(prompt_output.outputs))]
             _extracted_functions = [extract_c_function(generation, stop_sequences) for generation in _generations]
+            _logprobs = [process_generation_for_logprobs(output) for output in prompt_output.outputs]
             
             generations.extend(_generations)
             extracted_functions.extend(_extracted_functions)
-        
-        final_dict["generations"] = generations
+            logprobs.extend(_logprobs)
+        # final_dict["generations"] = generations
+        final_dict[output_column] = generations
         final_dict["number_of_generations"] = len(generations)
-        final_dict["extracted_functions"] = extracted_functions
+        # final_dict["extracted_functions"] = extracted_functions
+        final_dict[cleaned_output_column] = extracted_functions
+        final_dict["logprobs"] = logprobs
         final_dict["timestamp"] = datetime.now().isoformat()    
         results.append(final_dict)
     
@@ -224,19 +298,40 @@ def run_batch_inference(
     num_samples: int = None,
     max_batch_size: int = None,
     add_header_to_prompt: bool = False,
-    
+    do_edit_prompt: bool = False,
+    do_stripped_edit_prompt: bool = False,
+    do_idioms_prompt: bool = False,
+    output_column: str = "generations",
+    cleaned_output_column: str = "cleaned_generations",
 ) -> List[Dict[str, Any]]:
     """Run batch inference using vLLM"""
     
     logger = logging.getLogger(__name__)
     
+    if do_idioms_prompt:
+        assert do_stripped_edit_prompt == False, "do_stripped_edit_prompt and do_idioms_prompt cannot be True at the same time"
+        assert add_header_to_prompt == False, "add_header_to_prompt and do_idioms_prompt cannot be True at the same time"
+        assert do_edit_prompt == False, "do_edit_prompt and do_idioms_prompt cannot be True at the same time"
+    
     # Create prompts for batch processing
     prompts = []
     for batch_input in batch_inputs:
-        if add_header_to_prompt:
-            prompt = decomp_header_source_prompt(batch_input["header"], batch_input["input_data"])
-        else:
-            prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
+        if do_edit_prompt:
+            if do_stripped_edit_prompt or add_header_to_prompt:
+                ghidra_header_source = decomp_header_source_prompt(batch_input["header"], batch_input["input_data"])
+                cleaned_generation = clean_redundant_deps(batch_input["generated_decompiled_source"])
+                prompt = edit_create_prompt(decompiled_input = cleaned_generation, 
+                    ghidra_input=ghidra_header_source)
+            else:
+                prompt = edit_create_prompt(decompiled_input = batch_input["generated_decompiled_source"], 
+                    ghidra_input=batch_input["input_data"])
+        else: 
+            if add_header_to_prompt:
+                prompt = decomp_header_source_prompt(batch_input["header"], batch_input["input_data"])
+            elif do_idioms_prompt:
+                prompt = decomp_create_idioms_prompt(batch_input["input_data"])
+            else:
+                prompt = decomp_create_prompt(batch_input["input_data"], input_type, opt_level)
         prompts.append(prompt)
     
     logger.info(f"Running batch inference on {len(prompts)} prompts ({len(batch_inputs)} samples)")
@@ -253,11 +348,15 @@ def run_batch_inference(
         generations = [prompt_output.outputs[i].text for i in range(len(prompt_output.outputs))]
         extracted_functions = [extract_c_function(generation, stop_sequences) for generation in generations
                                ]
+        _logprobs = [process_generation_for_logprobs(output) for output in prompt_output.outputs]
         final_dict = copy.deepcopy(input_dict)
         final_dict["prompt"] = _prompt
-        final_dict["generations"] = generations
+        # final_dict["generations"] = generations
+        final_dict[output_column] = generations
         final_dict["number_of_generations"] = len(generations)
-        final_dict["extracted_functions"] = extracted_functions
+        # final_dict["extracted_functions"] = extracted_functions
+        final_dict[cleaned_output_column] = extracted_functions
+        final_dict["logprobs"] = _logprobs
         final_dict["timestamp"] = datetime.now().isoformat()
         results.append(final_dict)
     
@@ -286,6 +385,13 @@ class InferenceConfig:
     devices: str = "0,1,2,3,4,5,6,7"
     max_batch_size: int = None
     add_header_to_prompt: bool = False
+    output_column: str = "generations"
+    cleaned_output_column: str = "extracted_functions"
+    
+    do_edit_prompt: bool = False 
+    input_generation_column: str = "generations"
+    do_stripped_edit_prompt: bool = False 
+    do_idioms_prompt: bool = False 
     
     def process_input_file(self):
         if self.input_file is None:
@@ -412,7 +518,13 @@ start_from: 0
         "stop_sequences": cfg.stop_sequences,
         "num_samples": cfg.num_samples,
         "timestamp": datetime.now().isoformat(),
-        "total_samples": len(samples)
+        "total_samples": len(samples), 
+        "do_edit_prompt": cfg.do_edit_prompt,
+        "input_generation_column": cfg.input_generation_column,
+        "do_stripped_edit_prompt": cfg.do_stripped_edit_prompt,
+        "do_idioms_prompt": cfg.do_idioms_prompt,
+        "output_column": cfg.output_column,
+        "cleaned_output_column": cfg.cleaned_output_column,
     }
     
     with open(os.path.join(cfg.output_dir, "config.yaml"), 'w') as f:
@@ -420,7 +532,13 @@ start_from: 0
     
     # Prepare batch inputs
     logger.info("Preparing batch inputs...")
-    batch_inputs = prepare_batch_inputs(samples, cfg.input_column)
+    batch_inputs = prepare_batch_inputs(
+        samples, 
+        cfg.input_column, 
+        cfg.opt_level, 
+        cfg.do_edit_prompt, 
+        cfg.input_generation_column
+    )
     logger.info(f"Prepared {len(batch_inputs)} valid inputs")
     
     if not batch_inputs:
@@ -438,7 +556,12 @@ start_from: 0
                                       num_samples=cfg.num_samples, 
                                       max_batch_size=cfg.max_batch_size,
                                       add_header_to_prompt=cfg.add_header_to_prompt,
-                                      stop_sequences=cfg.stop_sequences)
+                                      do_edit_prompt=cfg.do_edit_prompt,
+                                      do_stripped_edit_prompt=cfg.do_stripped_edit_prompt,
+                                      stop_sequences=cfg.stop_sequences,
+                                      output_column=cfg.output_column,
+                                      cleaned_output_column=cfg.cleaned_output_column,
+                                      do_idioms_prompt=cfg.do_idioms_prompt)
                                     #   max_tokens=cfg.max_tokens)
         logger.info(f"Successfully completed inference on {len(results)} samples")
         

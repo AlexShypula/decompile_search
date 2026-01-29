@@ -1,3 +1,6 @@
 [submodule "src/GhidraFunctionCPPExporter"]
 	path = src/GhidraFunctionCPPExporter
 	url = https://github.com/edmcman/GhidraFunctionCPPExporter
+[submodule "src/idioms"]
+	path = src/idioms
+	url = https://github.com/squaresLab/idioms.git

@@ -26,6 +26,7 @@ class SearchConfig:
     results_file: str
     verifier_model_path: str
     output_dir: str
+    split: str # "synthetic" or "real"
     verifier_tokenizer_path: str = "Qwen/Qwen3-32B"
     verifier_devices: List[str] = field(default_factory=lambda: ["0", "1"])
     asm_prompt_format: str = "basic_asm_diff"
@@ -36,6 +37,11 @@ class SearchConfig:
     diversity_alpha: float = 1.0
     double_sided_verification: bool = False
     limit: Optional[int] = None
+    ref_asm_column: str = "reference_func_asm"
+    gen_asm_field: str = "decompiled_object_disassembly"
+    dist_field: str = "asm_dist"
+    generations_column: str = "generations"
+    
 
     def __post_init__(self) -> None:
         if self.asm_prompt_format not in {"basic_asm_diff", "basic_asm_no_diff"}:
@@ -131,9 +137,9 @@ class ClassifierVerifier:
                        enforce_eager=True, 
                        tensor_parallel_size=len(self.devices))
         
-    def make_prompt(self, reference_asm, generated_asm):
+    def make_prompt(self, reference_asm, generated_asm, split=None):
         
-        prompt = asm_diff_prompt(reference_asm, generated_asm, use_diff=self.asm_prompt_format == "basic_asm_diff")
+        prompt = asm_diff_prompt(reference_asm, generated_asm, use_diff=self.asm_prompt_format == "basic_asm_diff", split=split)
         return self._truncate_prompt(prompt)
 
     def _truncate_prompt(self, prompt: str) -> str:
@@ -205,15 +211,20 @@ class ClassifierVerifier:
     
 def get_row_verification_scores(row, verifier: ClassifierVerifier, cfg: SearchConfig):
     results = row["results"]
-    generations = row["generations"]
+    generations = row[cfg.generations_column]
     results = first_n_results(results, cfg.max_samples)
     generations = generations[:cfg.max_samples]
     ambiguous_results = {}
     final_results = {}
     equiv_asm = False
+    ref_asm = row[cfg.ref_asm_column]
+    if ref_asm is None or ref_asm == "":
+        raise ValueError(f"Reference assembly is None or empty for row {row['fname']} func def is {row['func_def']}")
     for index, generation in enumerate(generations):
-        result = results[str(index)]
-        if result["compilation_failed"]: 
+        # result = results[str(index)]
+        result = results.get(str(index), None)
+        if result is None:
+            logging.warning(f"Result is None for index {index} for row {row['fname']}")
             final_results[str(index)] = {
                 "is_ambiguous": False,
                 "verification_score": 0.0,
@@ -221,7 +232,17 @@ def get_row_verification_scores(row, verifier: ClassifierVerifier, cfg: SearchCo
                 "reference_asm": None,
                 "generated_asm": None,
             }
-        elif result["asm_dist"] == 0.0: 
+            continue
+        generated_asm = result[cfg.gen_asm_field]
+        if result["compilation_failed"] or generated_asm is None or generated_asm == "":
+            final_results[str(index)] = {
+                "is_ambiguous": False,
+                "verification_score": 0.0,
+                "generation": generation,
+                "reference_asm": None,
+                "generated_asm": None,
+            }
+        elif result[cfg.dist_field] == 0.0: 
             equiv_asm = True
             final_results[str(index)] = {
                 "is_ambiguous": False,
@@ -232,8 +253,8 @@ def get_row_verification_scores(row, verifier: ClassifierVerifier, cfg: SearchCo
             }
         else: 
             ambiguous_results[str(index)] = {
-                "reference_asm": result["reference_func_asm"],
-                "generated_asm": result["generated_func_asm"],
+                "reference_asm": ref_asm,
+                "generated_asm": generated_asm,
                 "generation": generations[index],
             }
 
@@ -245,6 +266,10 @@ def get_row_verification_scores(row, verifier: ClassifierVerifier, cfg: SearchCo
 
     reference_asm_list = [value["reference_asm"] for value in ambiguous_results.values()]
     generated_asm_list = [value["generated_asm"] for value in ambiguous_results.values()]
+    if any(reference_asm is None for reference_asm in reference_asm_list): 
+        raise ValueError(f"Reference assembly is None for row {row['fname']} func def is {row['func_def']}")
+    if any(generated_asm is None for generated_asm in generated_asm_list):
+        raise ValueError(f"Generated assembly is None for row {row['fname']} func def is {row['func_def']}")
     probs = verifier.predict_batch(reference_asm_list, generated_asm_list)
 
     for (index, value), prob in zip(ambiguous_results.items(), probs):
@@ -389,7 +414,7 @@ def process_row_asm_dist_verification(row, verifier: ClassifierVerifier, cfg: Se
     results = first_n_results(results, cfg.max_samples)
     sorted_results = sorted(
         results.items(),
-        key=lambda item: item[1]["asm_dist"],
+        key=lambda item: item[1][cfg.dist_field],
         reverse=False,
     )
     return [key for key, _ in sorted_results[: cfg.top_k]] if len(sorted_results) > cfg.top_k else [key for key, _ in sorted_results]

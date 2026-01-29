@@ -75,12 +75,10 @@ def process_row(row: dict, input_column: str, use_header: bool = False, add_deps
         if use_header:
             raise NotImplementedError("Header not implemented")
         
-        
-        
         # create the edit prompt 
         edit_prompt = edit_create_prompt(
             decompiled_input=row["generations"][0], 
-            ghidra_input=decompiled, 
+            ghidra_input=ghidra_input, 
         )
         
         # target will be the func_def 
@@ -132,9 +130,6 @@ def get_opt_level(pth: str) -> str:
 
 
 
-
-
-
 # %%
 from tqdm import tqdm
 output_dir = "/workspaces/decompile_search/data/exebench_mining/inference_22b_n1_unstripped/training_pairs"
@@ -163,11 +158,12 @@ for i, pth in enumerate(matches):
     
     
 output_path = "/workspaces/decompile_search/data/exebench_mining/inference_22b_n1_unstripped/edit_with_ghidra_prompt_completion.jsonl"
+valid_results = [r for r in all_results if r is not None]
 with open(output_path, "w") as f:
-    for result in all_results:
+    for result in valid_results:
         f.write(json.dumps(result) + "\n")
 
-print(f"Saved {len(all_results)} results to {output_path}")
+print(f"Saved {len(valid_results)} results to {output_path} (filtered {len(all_results) - len(valid_results)} None values)")
     
     
                 

@@ -377,8 +377,7 @@ def process_row(row: dict, config: Config) -> dict:
         
         decompiled_output = result_i.get("decompiled_output", {}).get(config.decompiled_data_type)
         if config.aug_asm_pairs and decompiled_output is None:
-            # raise ValueError(f"Decompiled output is None for row {row}, but decompiled data type is {config.decompiled_data_type}: the result dict in particular is {result_i}")
-            logger.warning(f"Decompiled output is None for row {row}, but decompiled data type is {config.decompiled_data_type}: the result dict in particular is {result_i}")
+            logger.debug(f"Decompiled output is None for decompiled_data_type={config.decompiled_data_type}, skipping aug_asm_pairs for this generation")
             # decompiled_output = None
 
 

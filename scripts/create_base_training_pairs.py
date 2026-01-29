@@ -110,7 +110,8 @@ def process_row(row: dict, config: Config) -> dict:
     
     for input_column in config.get_input_columns():
     
-        decompiled_header, decompiled_source = extract_input_data_and_header(row, input_column)
+        # decompiled_header, decompiled_source = extract_input_data_and_header(row, input_column)
+        decompiled_source, decompiled_header = extract_input_data_and_header(row, input_column)
         prompt = decomp_header_source_prompt(decompiled_header, decompiled_source)
         
         deps_first_target = build_header_source_target(deps, func_def, "deps_first", config.clean_redundant_deps)

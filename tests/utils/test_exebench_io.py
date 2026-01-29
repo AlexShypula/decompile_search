@@ -10,6 +10,7 @@ import copy
 import json
 import multiprocessing
 from src.utils.exebench import ExebenchEvaluator
+from src.utils.byte_dist import replace_function_name
 
 # Global macro for test indices
 # TEST_DATA_INDICES = [0, 1, 2, 3, 4]  # Change this list to run specific indices, e.g., [1] or [0, 2]
@@ -531,3 +532,90 @@ class TestExebenchEvaluatorIO:
         assert not success
         assert details["compilation_failed"] is True
         assert percentage < 100.0 
+
+    @pytest.mark.parametrize("data_index", TEST_DATA_INDICES)
+    def test_exec_use_ref_func_name_corrupted_function_name(self, test_data, data_index):
+        """Test that exec_use_ref_func_name=True fixes corrupted function names during evaluation.
+        
+        This test:
+        1. Takes a row and corrupts the function name using replace_function_name
+        2. Verifies that without exec_use_ref_func_name, evaluation fails (compilation/link failure)
+        3. Verifies that with exec_use_ref_func_name=True, evaluation succeeds because it 
+           replaces the corrupted function name back to the reference name
+        """
+        data_dict = copy.deepcopy(test_data[data_index])
+        evaluator = ExebenchEvaluator(data_dict)
+        
+        # Get the original function definition and function name
+        original_func_def = data_dict["func_def"]
+        original_func_name = data_dict["fname"]
+        
+        # Corrupt the function name to something that won't link
+        corrupted_name = "corrupted_test_func_name_xyz"
+        corrupted_func_def, old_name = replace_function_name(
+            original_func_def.encode('utf-8'), 
+            corrupted_name
+        )
+        
+        # Verbose printing of original and corrupted functions
+        print(f"\n{'='*80}")
+        print(f"Data {data_index}: Testing exec_use_ref_func_name with corrupted function name")
+        print(f"{'='*80}")
+        print(f"\nOriginal function name: {original_func_name}")
+        print(f"Corrupted function name: {corrupted_name}")
+        print(f"\n--- Original Function Definition ---")
+        print(original_func_def)
+        print(f"\n--- Corrupted Function Definition ---")
+        print(corrupted_func_def)
+        print(f"{'='*80}\n")
+        
+        # Verify the replacement worked
+        assert old_name == original_func_name, f"Expected old name '{original_func_name}', got '{old_name}'"
+        assert corrupted_name in corrupted_func_def, "Corrupted function name should be in the corrupted function def"
+        assert original_func_name not in corrupted_func_def, "Original function name should NOT be in the corrupted function def"
+        
+        # Get reference output once
+        reference_output = data_dict["reference_output"]
+        
+        # Test 1: Without exec_use_ref_func_name, the corrupted function should fail
+        # (it won't link because the harness expects the original function name)
+        print("Test 1: Evaluating WITHOUT exec_use_ref_func_name (should fail)...")
+        result_without_fix = evaluator.evaluate(
+            decompiled_func=corrupted_func_def,
+            reference_output=reference_output,
+            data_type="synthetic",
+            exec_use_ref_func_name=False  # Don't fix the function name
+        )
+        
+        print(f"  Result: compilation_failed={result_without_fix['compilation_failed']}, io_correct={result_without_fix['io_correct']}")
+        if result_without_fix.get('compilation_errors'):
+            print(f"  Compilation errors: {result_without_fix['compilation_errors'][:500]}...")
+        
+        # The evaluation should fail due to linking issues (the function name doesn't match)
+        assert result_without_fix["io_correct"] is False, \
+            "Corrupted function name without exec_use_ref_func_name should fail compilation/linking or IO correctness"
+        
+        # Test 2: With exec_use_ref_func_name=True, the corrupted function should be fixed and succeed
+        print("\nTest 2: Evaluating WITH exec_use_ref_func_name=True (should succeed)...")
+        result_with_fix = evaluator.evaluate(
+            decompiled_func=corrupted_func_def,
+            reference_output=reference_output,
+            data_type="synthetic",
+            exec_use_ref_func_name=True  # Fix the function name to reference name
+        )
+        
+        print(f"  Result: compilation_failed={result_with_fix['compilation_failed']}, io_correct={result_with_fix['io_correct']}, io_percentage={result_with_fix['io_percentage']}%")
+        
+        # With the fix, it should succeed
+        assert result_with_fix["compilation_failed"] is False, \
+            f"With exec_use_ref_func_name=True, compilation should succeed. Got errors: {result_with_fix.get('compilation_errors')}"
+        assert result_with_fix["io_correct"] is True, \
+            f"With exec_use_ref_func_name=True, IO should be correct. Got {result_with_fix['io_percentage']}%"
+        assert result_with_fix["io_percentage"] == 100.0, \
+            f"With exec_use_ref_func_name=True, IO percentage should be 100%, got {result_with_fix['io_percentage']}%"
+        
+        print(f"\n{'='*80}")
+        print(f"Data {data_index}: TEST PASSED")
+        print(f"  Without fix - compilation_failed: {result_without_fix['compilation_failed']}, io_correct: {result_without_fix['io_correct']}")
+        print(f"  With fix - compilation_failed: {result_with_fix['compilation_failed']}, io_correct: {result_with_fix['io_correct']}")
+        print(f"{'='*80}\n")

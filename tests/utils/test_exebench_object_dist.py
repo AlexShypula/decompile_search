@@ -173,7 +173,8 @@ class TestEvaluateByteDist:
             data_type='synthetic',
             decompiled_func=canon_funcdef,
             compiler_flags=compiler_flags,
-            override_deps=canon_deps, 
+            # override_deps=canon_deps, 
+            decompiled_deps=canon_deps, use_exebench_deps=False,
             override_func_name="DECOMPILED_FUNC"
         )
         

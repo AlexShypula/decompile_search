@@ -24,6 +24,7 @@ import shutil
 from joblib import Parallel, delayed
 import editdistance
 from hexdump2 import hexdump
+from src.utils.prompt import build_header_source_target
 
 dotenv.load_dotenv("/workspaces/decompile_search/.dotenv")
 
@@ -655,6 +656,22 @@ class ExebenchEvaluator:
         if self.real["available"]:
             available.append("real")
         return available
+    
+    def _build_deps(self, data_dict, decompiled_deps=None, use_exebench_deps=True):
+        # Note this may be breaking because in the past we did cache with None (incorrectly), generally I don't think this is a major worry 
+        # additionally we didn't use avoid_builtin_conflicts_content(deps) for the cache, but these would've been better off if we did
+        if use_exebench_deps:
+            deps = data_dict["deps"]
+            deps = deps if deps else "" ## sometimes deps is None
+        else:
+            deps = ""
+        if decompiled_deps is not None and decompiled_deps != "":
+            deps_lines = [l.strip() for l in decompiled_deps.split("\n")]
+            decompiled_deps_lines = [l.strip() for l in decompiled_deps.split("\n")]
+            lines_to_keep = [l for l in decompiled_deps_lines if decompiled_deps_lines not in deps_lines]
+            deps = "\n".join(lines_to_keep)
+        deps = avoid_builtin_conflicts_content(deps)
+        return deps
 
     def _compile(
         self,
@@ -664,6 +681,8 @@ class ExebenchEvaluator:
         is_reference=True,
         func_def=None,
         compile_timeout=DEFAULT_COMPILE_TIMEOUT,
+        decompiled_deps=None, 
+        use_exebench_deps=True, 
     ) -> Dict[str, Path]:
         """Compile implementation (either reference or decompiled).
 
@@ -700,7 +719,9 @@ class ExebenchEvaluator:
 
         for dt_name, is_synthetic in data_types_to_process:
             # Check if already in cache
-            deps = self.synthetic["deps"] if is_synthetic else self.real["deps"]
+            # deps = self.synthetic["deps"] if is_synthetic else self.real["deps"]
+            data_dict = self.synthetic if is_synthetic else self.real
+            deps = self._build_deps(data_dict, decompiled_deps, use_exebench_deps)
             dummy_func = self.synthetic["io_pairs"]["dummy_funcs"][dummy_func_idx] if is_synthetic else self.real["io_pairs"]["dummy_funcs"][dummy_func_idx]
             
             executable_path = cache.get(
@@ -736,6 +757,8 @@ class ExebenchEvaluator:
                         dummy_func_idx=dummy_func_idx,
                         compiler_flags=compiler_flags,
                         compile_timeout=compile_timeout,
+                        decompiled_deps=decompiled_deps,
+                        use_exebench_deps=use_exebench_deps,
                     )
                     # Add to cache
                     cache.set(
@@ -860,7 +883,8 @@ class ExebenchEvaluator:
 
 
     def _compile_separate_asm(
-        self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT
+        self, decompiled_func, is_synthetic, dummy_func_idx, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT, 
+        decompiled_deps=None, use_exebench_deps=True,
     ) -> Path:
         """Helper method to compile decompiled function using separate compilation and linking.
         
@@ -894,17 +918,27 @@ class ExebenchEvaluator:
         
         try:
             # Extract components
-            deps = data_dict["deps"]
-            deps = deps if deps else "" ## sometimes deps is None
-            deps = avoid_builtin_conflicts_content(deps)
+            
+            ## USE THESE FOR THE WRAPPER (USE REFERENCE SO THINGS COMPILE CORRECTLY)
+            ## A MAJOR ISSUE IS COMPATIBILITY OF DEPS AND FUNC_SIGNATURE IN THE WRAPPER
+            reference_deps = data_dict["deps"]
+            reference_deps = reference_deps if reference_deps else "" ## sometimes reference_deps is None
+            reference_deps = avoid_builtin_conflicts_content(reference_deps)
+            
+            
             dummy_func = data_dict["io_pairs"]["dummy_funcs"][dummy_func_idx]
             dummy_func = dummy_func if dummy_func else "" ## sometimes dummy_func is None
             dummy_func = avoid_builtin_conflicts_content(dummy_func)
+            
             func_signature = self.func_head_types
             func_signature = avoid_builtin_conflicts_content(func_signature)
+            
             wrapper = data_dict["exe_wrapper"]
             
-            
+            ## WE USE THESE FOR THE IMPLEMENTATION (SO THAT THE DECOMPILED FUNC COMPILES; MUST BE ABI COMPATIBLE WITH THE WRAPPER)
+            ## C Types syntactically can differ dramatically, but low-level .s .o files must be compatible 
+            impl_deps = self._build_deps(data_dict, decompiled_deps, use_exebench_deps)
+
             flags = compiler_flags or "-O0"
             include_paths = f"-I{_ROOT_PATH_FOR_JSON_HPP} -I{_SYNTH_LIBS_PATH}"
             
@@ -925,7 +959,7 @@ class ExebenchEvaluator:
                 
                 c_deps_str = f"""
     // Forward declarations and type definitions
-    {deps}
+    {reference_deps}
 
     // Dummy function implementations
     {dummy_func}
@@ -964,7 +998,7 @@ class ExebenchEvaluator:
             
             impl_str = f"""
 // Forward declarations and type definitions
-{deps}
+{impl_deps}
 
 // Function implementation
 {decompiled_func}
@@ -1439,7 +1473,8 @@ class ExebenchEvaluator:
 
     def _compile_and_run_single_test_case(
         self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, 
-        compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, reexecute=False
+        compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, reexecute=False,
+        decompiled_deps=None, use_exebench_deps=True
     ) -> Dict[str, Any]:
         """Compile with the right dummy function and run a single test case.
 
@@ -1507,6 +1542,8 @@ class ExebenchEvaluator:
                     is_reference=is_reference,
                     func_def=func_def,
                     compile_timeout=compile_timeout,
+                    decompiled_deps=decompiled_deps,
+                    use_exebench_deps=use_exebench_deps,
                 )
             except Exception as e:
                 if check:
@@ -1577,13 +1614,13 @@ class ExebenchEvaluator:
         
         Args:
             args_tuple: Tuple containing (is_reference, dt, idx, func_def, compiler_flags, 
-                       compile_timeout, run_timeout, check)
+                       compile_timeout, run_timeout, check, reexecute, decompiled_deps, use_exebench_deps)
         
         Returns:
             Tuple of (dt, idx, output_data) where output_data is the result from 
             _compile_and_run_single_test_case
         """
-        is_reference, dt, idx, func_def, compiler_flags, compile_timeout, run_timeout, check, reexecute = args_tuple
+        is_reference, dt, idx, func_def, compiler_flags, compile_timeout, run_timeout, check, reexecute, decompiled_deps, use_exebench_deps = args_tuple
         
         try:
             output_data = self._compile_and_run_single_test_case(
@@ -1596,6 +1633,8 @@ class ExebenchEvaluator:
                 run_timeout=run_timeout,
                 check=check,
                 reexecute=reexecute,
+                decompiled_deps=decompiled_deps,
+                use_exebench_deps=use_exebench_deps,
             )
             return (dt, idx, output_data)
         except Exception as e:
@@ -1614,7 +1653,8 @@ class ExebenchEvaluator:
         
         
     def _get_outputs(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0, reexecute=False
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0, reexecute=False,
+        decompiled_deps=None, use_exebench_deps=True
     ) -> Dict[str, List[Any]]:
         """Get outputs for test cases with optional parallel execution.
 
@@ -1633,7 +1673,7 @@ class ExebenchEvaluator:
         Returns:
             Dictionary mapping data type to list of outputs
         """
-        if max_workers is None or max_workers == 1:
+        if max_workers is None or max_workers == 1 or max_workers == 0: 
             # Use sequential implementation
             return self._get_outputs_sequential(
                 is_reference=is_reference,
@@ -1645,6 +1685,8 @@ class ExebenchEvaluator:
                 run_timeout=run_timeout,
                 check=check,
                 reexecute=reexecute,
+                decompiled_deps=decompiled_deps,
+                use_exebench_deps=use_exebench_deps,
             )
         else:
             # Use parallel implementation
@@ -1660,10 +1702,13 @@ class ExebenchEvaluator:
                 max_workers=max_workers,
                 verbose=verbose,
                 reexecute=reexecute,
+                decompiled_deps=decompiled_deps,
+                use_exebench_deps=use_exebench_deps,
             )
 
     def _get_outputs_sequential(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, reexecute=False
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, reexecute=False,
+        decompiled_deps=None, use_exebench_deps=True
     ) -> Dict[str, List[Any]]:
         """Get outputs for test cases.
 
@@ -1726,6 +1771,8 @@ class ExebenchEvaluator:
                     run_timeout=run_timeout,
                     check=check,
                     reexecute=reexecute,
+                    decompiled_deps=decompiled_deps,
+                    use_exebench_deps=use_exebench_deps,
                 )
                 output = output_data["results"]
                 compilation_time = output_data["compilation_time"]
@@ -1761,7 +1808,8 @@ class ExebenchEvaluator:
 
 
     def _get_outputs_parallel(
-        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0, reexecute=False
+        self, is_reference, data_type, test_case_idx, func_def=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0, reexecute=False,
+        decompiled_deps=None, use_exebench_deps=True
     ) -> Dict[str, List[Any]]:
         """Get outputs for test cases using parallel execution.
 
@@ -1819,7 +1867,7 @@ class ExebenchEvaluator:
             # Create tasks for this data type
             for idx in indices:
                 task_args = (is_reference, dt, idx, func_def, compiler_flags, 
-                           compile_timeout, run_timeout, check, reexecute)
+                           compile_timeout, run_timeout, check, reexecute, decompiled_deps, use_exebench_deps)
                 tasks.append(task_args)
                 
             results["total_test_cases"] += len(indices)
@@ -1912,7 +1960,7 @@ class ExebenchEvaluator:
 
     def get_decompiled_outputs(
         self, decompiled_func, data_type="both", test_case_idx=None, compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT, run_timeout=DEFAULT_RUN_TIMEOUT, check=False, max_workers=None, verbose=0, 
-        reexecute=False
+        reexecute=False, decompiled_deps=None, use_exebench_deps=True
     ) -> Dict[str, Any]:
         """Get outputs from decompiled implementation.
 
@@ -1926,6 +1974,8 @@ class ExebenchEvaluator:
             check: if True, raise an error if the compilation or execution fails
             max_workers: Maximum number of parallel threads (None for sequential, -1 for all cores)
             verbose: Verbosity level for joblib (0=silent, 1=progress bar, 2=detailed)
+            decompiled_deps: Optional decompiled dependencies to use
+            use_exebench_deps: Whether to use exebench dependencies (default: True)
 
         Returns:
             Dictionary mapping data type to outputs
@@ -1942,6 +1992,8 @@ class ExebenchEvaluator:
             max_workers=max_workers,
             verbose=verbose,    
             reexecute=reexecute,
+            decompiled_deps=decompiled_deps,
+            use_exebench_deps=use_exebench_deps,
         )
 
     def _run_test_case(self, executable, test_case, run_timeout=DEFAULT_RUN_TIMEOUT) -> Any:
@@ -2221,7 +2273,6 @@ class ExebenchEvaluator:
             "reference_func": reference_func,
             "decompiled_func": decompiled_func,
             "decompiled_output": decompiled_output,
-            "reexecute_failed": reexecute_failed,
             **evaluated_bytes_dict,
             ## Let's not include the output to save space, but we could always modify if desired for feedback 
             # "reference_output": reference_output,
@@ -2231,8 +2282,9 @@ class ExebenchEvaluator:
     def evaluate(self, decompiled_func, reference_output = None, reference_asm = None, 
                  optimize_level="-O0", compiler_flags="", data_type="both", subset_keys=None, 
                  max_workers=None, verbose=0, skip_execution=False, reexecute=False, 
-                 eval_stripped_bytes=True, override_deps=None, override_func_name=None, 
-                 function_name_strategy="reference", decompiled_func_name=None): 
+                 eval_stripped_bytes=True, override_func_name=None, 
+                 function_name_strategy="reference", decompiled_func_name=None, exec_use_ref_func_name=False,
+                 decompiled_deps=None, use_exebench_deps=True): 
         """Evaluate decompiled function against reference implementation.
         
         Args:
@@ -2245,6 +2297,8 @@ class ExebenchEvaluator:
             subset_keys: Optional list of keys to compare
             max_workers: Maximum number of parallel threads (None for sequential, -1 for all cores)
             verbose: Verbosity level for joblib (0=silent, 1=progress bar, 2=detailed)
+            decompiled_deps: Optional decompiled dependencies to use
+            use_exebench_deps: Whether to use exebench dependencies (default: True)
         """
         
         assert function_name_strategy in ["reference", "tree_sitter_extract", "predict"]
@@ -2258,14 +2312,26 @@ class ExebenchEvaluator:
         else:
             if reference_output is None:
                 reference_output = self.get_reference_outputs(data_type=data_type, max_workers=max_workers, verbose=verbose, reexecute=reexecute)
-            decompiled_output = self.get_decompiled_outputs(decompiled_func, data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}", max_workers=max_workers, verbose=verbose, reexecute=reexecute) 
+                
+            if exec_use_ref_func_name:
+                # exec_decompiled_func, _ = self._replace_stripped_func_name_deps(decompiled_func, decompiled_deps=decompiled_deps, use_exebench_deps=use_exebench_deps, verbose=verbose)
+                renamed_decompiled_func, _ = byte_dist.replace_function_name(decompiled_func.encode('utf-8'), self.func_name)
+            else: 
+                renamed_decompiled_func = decompiled_func ## use the decompiled function name
+            decompiled_output = self.get_decompiled_outputs(renamed_decompiled_func, 
+                                                            data_type=data_type, 
+                                                            compiler_flags=f"{optimize_level} {compiler_flags}", 
+                                                            max_workers=max_workers, verbose=verbose, reexecute=reexecute, 
+                                                            decompiled_deps=decompiled_deps, use_exebench_deps=use_exebench_deps) 
             
         if reference_asm is None: 
             reference_asm = self.get_disassembly(data_type=data_type, compiler_flags=f"{optimize_level} {compiler_flags}")
         
         if decompiled_output is not None and decompiled_output["compilation_failed"] == False:
             try: 
-                decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, compiler_flags=f"{optimize_level} {compiler_flags}")
+                decompiled_asm = self.get_disassembly(data_type=data_type, is_reference=False, func_def=decompiled_func, 
+                                                      compiler_flags=f"{optimize_level} {compiler_flags}", 
+                                                      decompiled_deps=decompiled_deps, use_exebench_deps=use_exebench_deps)
             except Exception as e:
                 logger.warning(f"Failed to get disassembly for decompiled function: {e}")
                 decompiled_asm = ""
@@ -2273,11 +2339,15 @@ class ExebenchEvaluator:
             decompiled_asm = ""
             
         # object_bytes_dict = self.obtain_object_bytes(decompiled_func, compiler_flags, DEFAULT_COMPILE_TIMEOUT, eval_stripped_bytes=eval_stripped_bytes, override_func_name=override_func_name)
-        evaluated_bytes_dict = self.evaluate_byte_dist(data_type, decompiled_func, eval_stripped_bytes=eval_stripped_bytes, compiler_flags=f"{optimize_level} {compiler_flags}", override_deps=override_deps, override_func_name=override_func_name, 
-                                                        function_name_strategy=function_name_strategy, decompiled_func_name=decompiled_func_name)
+        evaluated_bytes_dict = self.evaluate_byte_dist(data_type, decompiled_func, eval_stripped_bytes=eval_stripped_bytes, compiler_flags=f"{optimize_level} {compiler_flags}", 
+                                                        # override_deps=override_deps, 
+                                                        use_exebench_deps=use_exebench_deps, 
+                                                        override_func_name=override_func_name, 
+                                                        function_name_strategy=function_name_strategy, decompiled_func_name=decompiled_func_name, 
+                                                        decompiled_deps=decompiled_deps,
+                                                        return_disassembly=True)
         
         return self._evaluate(decompiled_func, decompiled_asm, self.func_def, reference_asm, reference_output, decompiled_output, evaluated_bytes_dict, data_type, subset_keys, skip_execution)
-    
 
     def _get_executable(
         self,
@@ -2286,6 +2356,8 @@ class ExebenchEvaluator:
         is_reference=True,
         func_def=None,
         compiler_flags=None,
+        decompiled_deps=None,
+        use_exebench_deps=True,
     ):
         """Get executable path, compiling if necessary.
 
@@ -2295,6 +2367,8 @@ class ExebenchEvaluator:
             is_reference: Whether to use reference implementation
             func_def: Function definition (required if is_reference=False)
             compiler_flags: Optional compiler flags
+            decompiled_deps: Optional decompiled dependencies to use
+            use_exebench_deps: Whether to use exebench dependencies (default: True)
 
         Returns:
             Path to executable
@@ -2316,6 +2390,8 @@ class ExebenchEvaluator:
             dummy_func_idx=test_case_idx,
             is_reference=is_reference,
             func_def=func_def,
+            decompiled_deps=decompiled_deps,
+            use_exebench_deps=use_exebench_deps,
         )
 
         if data_type not in executables:
@@ -2331,6 +2407,8 @@ class ExebenchEvaluator:
         func_def=None,
         compiler_flags=None,
         binary_path=None,
+        decompiled_deps=None,
+        use_exebench_deps=True,
     ) -> Dict[str, int]:
         """Get the start and end addresses of the function.
 
@@ -2341,6 +2419,8 @@ class ExebenchEvaluator:
             func_def: Function definition (required if is_reference=False)
             compiler_flags: Optional compiler flags
             binary_path: Optional path to executable (overrides other parameters)
+            decompiled_deps: Optional decompiled dependencies to use
+            use_exebench_deps: Whether to use exebench dependencies (default: True)
 
         Returns:
             Dictionary with 'start' and 'end' addresses (as integers)
@@ -2352,6 +2432,8 @@ class ExebenchEvaluator:
                 is_reference=is_reference,
                 func_def=func_def,
                 compiler_flags=compiler_flags,
+                decompiled_deps=decompiled_deps,
+                use_exebench_deps=use_exebench_deps,
             )
 
         # adjust to avoid builtins
@@ -2391,6 +2473,66 @@ class ExebenchEvaluator:
             logger.warning(f"nm -S failed for {executable}: {e}")
         
         raise RuntimeError(f"Failed to get function range for {func_name} using nm -S; output: {stdout}")
+    
+    
+    def _get_func_ranges(self, executable) -> List[Dict[str, int]]:
+        func_ranges = []
+        try: 
+            cmd = f"nm -S {executable}"
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+            if result.returncode == 0:
+                stdout = result.stdout.strip()
+                for line in result.stdout.strip().split('\n'):
+                    parts = line.split()
+                    if len(parts) >= 4 and parts[2] in ['T', 't']: 
+                        addr = int(parts[0], 16)
+                        size = int(parts[1], 16)
+                        func_name = parts[3]
+                        start = addr
+                        end = addr + size
+                        func_ranges.append({'start': start, 'end': end, 'func_name': func_name})
+            else: 
+                stderr = result.stderr.strip()
+                raise RuntimeError(f"Failed to get function ranges for {executable}: {stderr}")
+        except Exception as e:
+            stderr = traceback.format_exc()
+            raise RuntimeError(f"Failed to get function ranges for {executable}: {stderr}")
+        
+        if len(func_ranges) == 0:
+            raise RuntimeError(f"No function ranges found for {executable}")
+        
+        return func_ranges
+    
+    # def _replace_stripped_func_name(self, decompiled_func, verbose=False): 
+        
+    #     # if override_deps is not None:
+    #     #     decompiled_func = build_header_source_target(override_deps, decompiled_func, "deps_first")
+        
+    #     # is_synthetic = False if self.real["available"] else True ## if real is available, then we are compiling for the synthetic data type
+    #     # data_dict = self.synthetic if is_synthetic else self.real
+    #     # deps = data_dict["deps"]    
+    #     # deps = deps if deps else "" ## sometimes deps is None
+    #     # deps = avoid_builtin_conflicts_content(deps)
+    
+    #     # # now clean any deps from the decompiled_func line by line 
+    #     # decompiled_func_lines = decompiled_func.split("\n")
+    #     # new_decompiled_func_lines = []
+    #     # deps_lines = [l.strip() for l in deps.split("\n")]
+    #     # for line in decompiled_func_lines:
+    #     #     if line.strip() in deps_lines:
+    #     #         continue ## skip this line
+    #     #     else:
+    #     #         new_decompiled_func_lines.append(line)
+    #     # new_decompiled_func = "\n".join(new_decompiled_func_lines)
+        
+    #     ## now we should replace the function name with the reference self.func_name
+    #     replaced_decompiled_func, old_name = byte_dist.replace_function_name(new_decompiled_func.encode('utf-8'), self.func_name)
+    #     if old_name is None and verbose:
+    #         logging.warning(f"Failed to replace function name with {self.func_name} in decompiled function: {new_decompiled_func}")
+
+    #     return replaced_decompiled_func, old_name
+        
+            
 
     def get_disassembly_by_range(
         self,
@@ -2442,7 +2584,7 @@ class ExebenchEvaluator:
     
     
     def _compile_to_object_file(self, decompiled_func, is_synthetic, 
-                                compiler_flags, override_deps=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT): 
+                                compiler_flags, decompiled_deps=None, use_exebench_deps=True, compile_timeout=DEFAULT_COMPILE_TIMEOUT): 
          
         decompiled_func = no_inline(decompiled_func)
         decompiled_func = avoid_builtin_conflicts_content(decompiled_func)
@@ -2466,9 +2608,10 @@ class ExebenchEvaluator:
         
     
         # Extract components
-        deps = override_deps if override_deps != None else data_dict["deps"]
-        deps = deps if deps else "" ## sometimes deps is None
-        deps = avoid_builtin_conflicts_content(deps)
+        # deps = override_deps if override_deps != None else data_dict["deps"]
+        # deps = deps if deps else "" ## sometimes deps is None
+        # deps = avoid_builtin_conflicts_content(deps)
+        deps = self._build_deps(data_dict, decompiled_deps, use_exebench_deps)
         func_signature = self.func_head_types
         func_signature = avoid_builtin_conflicts_content(func_signature)
                             
@@ -2528,8 +2671,8 @@ class ExebenchEvaluator:
             
 
     def obtain_object_bytes(self, decompiled_func, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT, 
-                            eval_stripped_bytes=True, override_deps=None, override_func_name=None, 
-                            return_disassembly=False):
+                            eval_stripped_bytes=True, decompiled_deps=None, use_exebench_deps=True, 
+                            override_func_name=None, return_disassembly=False):
         
         if override_func_name is None:
             logging.critical(f"Override func name is None, using self.func_name: {self.func_name}... this should not happen")
@@ -2548,12 +2691,13 @@ class ExebenchEvaluator:
             "reloc_dict": {}, 
             "disassembly": None,
             "stripped_disassembly": None,
+            
         }
     
 
         is_synthetic = False if self.real["available"] else True ## if real is available, then we are compiling for the synthetic data type
         
-        object_compile_dict = self._compile_to_object_file(decompiled_func, is_synthetic, compiler_flags, override_deps=override_deps, compile_timeout=compile_timeout)
+        object_compile_dict = self._compile_to_object_file(decompiled_func, is_synthetic, compiler_flags, decompiled_deps=decompiled_deps, use_exebench_deps=use_exebench_deps, compile_timeout=compile_timeout)
         object_file_path = object_compile_dict["object_file_path"]
         result.update(object_compile_dict)
         if result["compilation_failed"]:
@@ -2562,15 +2706,22 @@ class ExebenchEvaluator:
         func_name = override_func_name if override_func_name else self.func_name
         
         try: 
-            function_range = self._get_function_range(object_file_path, func_name)
-            object_bytes = self.get_bytes_by_range(object_file_path, function_range)
+            ## We probably don't need this 
+            # function_range = self._get_function_range(object_file_path, func_name)
+            func_ranges = self._get_func_ranges(object_file_path)
+            func_range = func_ranges[0]
+            object_bytes = self.get_bytes_by_range(object_file_path, func_range)
+            ## up to here 
+            ## maybe we can use a helper to parse nm -S to have t; or until the end 
             reloc_dict = byte_dist._get_relocs(object_file_path)
-            result["function_range"] = function_range
+            result["function_range"] = func_range
             result["bytes"] = object_bytes 
             result["hexdump_bytes"] = hexdump(object_bytes, result="return")
             result["reloc_dict"] = reloc_dict
             if return_disassembly:
-                result["disassembly"] = self.get_disassembly_by_range(object_file_path, function_range)
+                result["disassembly"] = self.get_disassembly_by_range(object_file_path, func_range)
+            else:
+                result["disassembly"] = None
         except Exception as e:
             traceback.print_exc()
             result["compilation_failed"] = True
@@ -2582,12 +2733,12 @@ class ExebenchEvaluator:
                 stripped_object_file_path = f"{object_file_path}_stripped"
                 shutil.copy(object_file_path, stripped_object_file_path)
                 subprocess.run(f"strip {stripped_object_file_path}", shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout) 
-                stripped_bytes = self.get_bytes_by_range(stripped_object_file_path, function_range)
+                stripped_bytes = self.get_bytes_by_range(stripped_object_file_path, func_range)
                 result["stripped_object_file_path"] = Path(stripped_object_file_path)
                 result["stripped_bytes"] = stripped_bytes
                 result["hexdump_stripped_bytes"] = hexdump(stripped_bytes, result="return")
                 if return_disassembly:
-                    result["stripped_disassembly"] = self.get_disassembly_by_range(stripped_object_file_path, function_range)
+                    result["stripped_disassembly"] = self.get_disassembly_by_range(stripped_object_file_path, func_range)
             except Exception as e:
                 traceback.print_exc()
                 # result["compilation_failed"] = False
@@ -2595,11 +2746,11 @@ class ExebenchEvaluator:
                 return result
         return result
         
-        
     def evaluate_byte_dist(self, data_type, decompiled_func, eval_stripped_bytes=True, 
                            compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT,
-                           override_deps=None, override_func_name=None, 
-                           function_name_strategy="reference", decompiled_func_name=None): 
+                           decompiled_deps=None, use_exebench_deps=True, override_func_name=None, 
+                           function_name_strategy="reference", decompiled_func_name=None, 
+                           return_disassembly=True):
         
         assert function_name_strategy in ["reference", "tree_sitter_extract", "predict"]
         if function_name_strategy == "predict":
@@ -2639,13 +2790,15 @@ class ExebenchEvaluator:
         
         decompiled_object_dict = self.obtain_object_bytes(decompiled_func,
                                                             compiler_flags, compile_timeout, 
-                                                            override_deps=override_deps, 
+                                                            # override_deps=override_deps, 
+                                                            decompiled_deps=decompiled_deps, use_exebench_deps=use_exebench_deps,
                                                             eval_stripped_bytes=eval_stripped_bytes, 
-                                                            override_func_name=override_func_name)
+                                                            override_func_name=override_func_name,
+                                                            return_disassembly=True)
        
         
         decompiled_object_bytes = decompiled_object_dict["bytes"]
-        
+        decompiled_object_disassembly = decompiled_object_dict["disassembly"]
         # 3. Compute edit distance with relocation wildcards
         reloc_edit_distance, _ = byte_dist.print_match_summary(
             ref_bytes,
@@ -2669,12 +2822,22 @@ class ExebenchEvaluator:
 
         # 6. Optionally compute edit distance on stripped bytes
         if eval_stripped_bytes:
+            stripped_ref_file_path = f"{ref_executable}_stripped"
+            shutil.copy(ref_executable, stripped_ref_file_path)
+            subprocess.run(f"strip {stripped_ref_file_path}", shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout) 
+            stripped_ref_bytes = self.get_bytes_by_range(stripped_ref_file_path, ref_bytes_range)
+            stripped_ref_hexdump_bytes = hexdump(stripped_ref_bytes, result="return")
+            if return_disassembly:
+                stripped_ref_disassembly = self.get_disassembly_by_range(stripped_ref_file_path, ref_bytes_range)
+            else:
+                stripped_ref_disassembly = None
+            
             stripped_ref_object_bytes = ref_object_dict["stripped_bytes"]
             stripped_decompiled_object_bytes = decompiled_object_dict["stripped_bytes"]
             stripped_object_edit_distance = editdistance.eval(stripped_ref_object_bytes, stripped_decompiled_object_bytes) 
             stripped_norm_dist = stripped_object_edit_distance / ref_bytes_len
             stripped_reloc_edit_distance, _ = byte_dist.print_match_summary(
-            ref_bytes,
+            stripped_ref_bytes,
             decompiled_object_dict["stripped_bytes"],
             wildcard_offsets_seq2=byte_dist._compute_relocs_byte_range(decompiled_object_dict["reloc_dict"])
         )
@@ -2682,6 +2845,12 @@ class ExebenchEvaluator:
             
             stripped_reloc_exact_match = stripped_reloc_edit_distance == 0
             stripped_object_exact_match = stripped_object_edit_distance == 0
+            
+            if return_disassembly:
+                stripped_decompiled_object_disassembly = decompiled_object_dict["stripped_disassembly"]
+            else:
+                stripped_decompiled_object_disassembly = None
+            
         else: 
             stripped_ref_object_bytes = None
             stripped_decompiled_object_bytes = None
@@ -2691,6 +2860,10 @@ class ExebenchEvaluator:
             stripped_reloc_norm_dist = float('inf')
             stripped_reloc_exact_match = False
             stripped_object_exact_match = False
+            stripped_ref_bytes = None
+            stripped_ref_hexdump_bytes = None
+            stripped_ref_disassembly = None
+            stripped_decompiled_object_disassembly = None
         
         # 7. Return all results
         return {
@@ -2705,6 +2878,7 @@ class ExebenchEvaluator:
             "ref_bytes": ref_bytes,
             "ref_object_bytes": ref_object_bytes,
             "decompiled_object_bytes": decompiled_object_bytes,
+            "decompiled_object_disassembly": decompiled_object_disassembly,
             "ref_object_reloc_dict": ref_object_dict["reloc_dict"],
             "decompiled_object_reloc_dict": decompiled_object_dict["reloc_dict"],
             "hexdump_ref_bytes": ref_hexdump_bytes,
@@ -2718,6 +2892,10 @@ class ExebenchEvaluator:
             "stripped_reloc_norm_dist": stripped_reloc_norm_dist,
             "stripped_reloc_exact_match": stripped_reloc_exact_match,
             "stripped_object_exact_match": stripped_object_exact_match,
+            "stripped_ref_bytes": stripped_ref_bytes,
+            "stripped_ref_hexdump_bytes": stripped_ref_hexdump_bytes,
+            "stripped_ref_disassembly": stripped_ref_disassembly,
+            "stripped_decompiled_object_disassembly": stripped_decompiled_object_disassembly,
         }
         
 

@@ -609,7 +609,7 @@ def replace_function_name(source_code: bytes, new_function_name: str, strict: bo
             # In strict mode, skip functions with any errors
             # In non-strict mode, only skip if the declarator itself has errors
             # (allows extracting names even if the function body has parse errors)
-            if strict and node.has_error:
+            if node.has_error:
                 continue
             if declarator is not None and declarator.has_error:
                 continue
