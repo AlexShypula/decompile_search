@@ -6,7 +6,7 @@
   },
   // Set container-specific settings
   "settings": {
-    "python.defaultInterpreterPath": "/usr/local/bin/python",
+    "python.defaultInterpreterPath": "/home/vscode/miniconda/envs/ai_research/bin/python",
     "python.linting.enabled": true,
     "python.linting.pylintEnabled": true,
     "python.formatting.blackPath": "/usr/local/bin/black",
@@ -24,7 +24,7 @@
   // Use 'forwardPorts' to make a list of ports inside the container available locally
   // "forwardPorts": [8888],
   // Use 'postCreateCommand' to run commands after the container is created
-  "postCreateCommand": "test -d /workspaces/decompile_search/data/exebench || git clone https://github.com/jordiae/exebench /workspaces/decompile_search/data/exebench",
+  "postCreateCommand": "git submodule update --init --recursive && (test -d /workspaces/decompile_search/data/exebench || git clone https://github.com/jordiae/exebench /workspaces/decompile_search/data/exebench)",
   // Run as a non-root user (if you uncommented the USER line in Dockerfile)
   // "remoteUser": "vscode",
   // Mounts for data and cache
@@ -34,7 +34,8 @@
   ],
   // Environment variables for HF cache
   "containerEnv": {
-    "HF_HOME": "/workspaces/decompile_search/data/hf_cache"
+    "HF_HOME": "/workspaces/decompile_search/data/hf_cache",
+    "PYTHONPATH": "/workspaces/decompile_search"
   },
   // Leverage GPU capabilities
   "runArgs": [

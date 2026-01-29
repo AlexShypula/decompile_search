@@ -109,7 +109,7 @@ pip install gpustat
 #     ghidrecomp
 pip install ghidrecomp 
 pip install ipykernel ipywidgets black jupyter
-pip install numpy == 2.2.0
+pip install numpy == 2.2.6
 
 # Install packages that were removed from Dockerfile
 pip install hf_xet  # Hugging Face XET (try pip first)
@@ -119,11 +119,14 @@ pip install nvidia-ml-py
 pip install autotrain-advanced
 pip install hexdump2 frontmatter gradio
 pip install tree-sitter tree-sitter-c
+pip install tree-sitter-python
 
 # add llvm 19 for the byte distance evaluation
 wget https://apt.llvm.org/llvm.sh
 chmod +x llvm.sh
 sudo ./llvm.sh 19
+cd /workspaces/decompile_search
+git submodule update --init --recursive
  
 # add pythonpath to bashrc
 echo 'export PYTHONPATH=/workspaces/decompile_search:$PYTHONPATH' >> ~/.bashrc

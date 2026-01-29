@@ -1,7 +1,7 @@
 # Use a specific version of the Hugging Face Transformers PyTorch GPU image
 # This ensures stability and reproducibility
-# FROM huggingface/transformers-pytorch-gpu@sha256:8b2a367f318ab9ae2ba40c32f5f3f703fe20a0714085becfbf0ccec837d73aaf
-FROM ghcr.io/huggingface/text-generation-inference:sha-5e747f4
+FROM huggingface/transformers-pytorch-gpu@sha256:8b2a367f318ab9ae2ba40c32f5f3f703fe20a0714085becfbf0ccec837d73aaf
+# FROM ghcr.io/huggingface/text-generation-inference:sha-5e747f4
 
 # Set working directory
 WORKDIR /workspaces/decompile_search
