@@ -100,6 +100,7 @@ pip install vllm flash-attn bitsandbytes peft trl optimum einops
 pip install mlflow  # wandb already installed above
 pip install auto-gptq 
 pip install gpustat
+pip install tree-sitter-c
 
 # RUN --mount=type=cache,target=/root/.cache/pip \
 #     pip install \
@@ -124,6 +125,8 @@ pip install hexdump2 frontmatter gradio
 pip install tree-sitter tree-sitter-c
 pip install tree-sitter-python
 pip install z3-solver
+pip install rank-bm25
+pip install bm25s
 
 # add llvm 19 for the byte distance evaluation
 wget https://apt.llvm.org/llvm.sh
@@ -141,7 +144,7 @@ pip install -e .
 cd /workspaces/decompile_search
  
 # add pythonpath to bashrc
-echo 'export PYTHONPATH=/workspaces/decompile_search:$PYTHONPATH' >> ~/.bashrc
+echo 'export PYTHONPATH=/workspaces/decompile_search:/workspaces/decompile_search/src/idioms:$PYTHONPATH' >> ~/.bashrc
 echo "conda activate ai_research" >> ~/.bashrc
 source ~/.bashrc
 
