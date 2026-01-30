@@ -33,6 +33,8 @@ conda activate ai_research
 # Install PyTorch with GPU support
 conda install pytorch torchvision torchaudio pytorch-cuda=12.1 -c pytorch -c nvidia -y
 
+
+
 # # Install NVML library matching your driver (prevents NVML version mismatch)
 # pip install nvidia-ml-py==12.560.30
 
@@ -87,7 +89,8 @@ conda install -y -c conda-forge \
     aiohttp \
     sqlalchemy \
     fastapi \
-    uvicorn
+    uvicorn \
+    gh
 
 # Install pip-only packages (ML/AI packages mostly only available via pip)
 pip install opencv-python librosa soundfile
@@ -109,7 +112,7 @@ pip install gpustat
 #     ghidrecomp
 pip install ghidrecomp 
 pip install ipykernel ipywidgets black jupyter
-pip install numpy == 2.2.6
+pip install numpy==2.2.6
 
 # Install packages that were removed from Dockerfile
 pip install hf_xet  # Hugging Face XET (try pip first)
@@ -120,6 +123,7 @@ pip install autotrain-advanced
 pip install hexdump2 frontmatter gradio
 pip install tree-sitter tree-sitter-c
 pip install tree-sitter-python
+pip install z3-solver
 
 # add llvm 19 for the byte distance evaluation
 wget https://apt.llvm.org/llvm.sh
@@ -127,6 +131,14 @@ chmod +x llvm.sh
 sudo ./llvm.sh 19
 cd /workspaces/decompile_search
 git submodule update --init --recursive
+
+cd /workspaces/decompile_search/src/idioms/
+git clone https://github.com/squaresLab/codealign.git
+cd codealign
+pip install .
+cd ..
+pip install -e .
+cd /workspaces/decompile_search
  
 # add pythonpath to bashrc
 echo 'export PYTHONPATH=/workspaces/decompile_search:$PYTHONPATH' >> ~/.bashrc
