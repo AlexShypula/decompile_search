@@ -52,8 +52,10 @@ from scripts.create_base_training_pairs import extract_input_data_and_header
 from src.models.vllm_sampler import VLLMSampler
 from tqdm import tqdm
 
+logger = logging.getLogger(__name__)
 
 def process_generation_for_logprobs(output): 
+    
     # token_ids = deepcopy(outputs[0].outputs[0].token_ids)
     # log_probs = outputs[0].outputs[0].logprobs
     token_ids = output.token_ids
@@ -64,10 +66,12 @@ def process_generation_for_logprobs(output):
         for token_id, logprob in gen_logprob.items():
             if token_id == actual_token_id:
                 token_log_probs.append((logprob.logprob, logprob.decoded_token))
-    token_log_probs
     cumulative_logprob = output.cumulative_logprob
-    token_length = len(output.token_ids)
-    return {"token_log_probs": token_log_probs, "cumulative_logprob": cumulative_logprob, "token_length": token_length}
+    token_length = len(token_log_probs)
+    if sum([e[0] for e in token_log_probs]) != cumulative_logprob:
+        logger.warning(f"Cumulative logprob {cumulative_logprob} does not match the sum of token logprobs {sum([e[0] for e in token_log_probs])}")
+    average_logprob = cumulative_logprob / token_length
+    return {"token_log_probs": token_log_probs, "cumulative_logprob": cumulative_logprob, "token_length": token_length, "average_logprob": average_logprob}
 
 
 def setup_logging(debug=False, log_file=None):
