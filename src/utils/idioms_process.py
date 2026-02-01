@@ -87,7 +87,7 @@ parser = Parser(C_LANGUAGE)
 
 
 
-def parse_idioms_prediction(prediction: str) -> str:
+def parse_idioms_prediction(prediction: str) -> dict:
     
     root = parser.parse(bytes(prediction, "utf8")).root_node
     predicted_fn: Node | None = None
@@ -100,11 +100,11 @@ def parse_idioms_prediction(prediction: str) -> str:
             other_nodes.append(node)
     
     if predicted_fn is None:
-        return "no_functions" # There was no recognizable function found.
+        return {"header": "", "source": prediction, "error": "no_functions"}
     try:
         predicted_name = get_function_name(predicted_fn)
     except AssertionError:
-        return "function_name"
+        return {"header": "", "source": prediction, "error": "function_name"}
     
     if len(other_nodes) > 0 and other_nodes[-1].has_error and not other_nodes[-1].is_missing:
         other_nodes = other_nodes[:-1]
