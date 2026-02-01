@@ -161,7 +161,7 @@ class VLLMSampler:
         if temperature is None:
             temperature = self.temperature
             
-        sampling_params = SamplingParams(n=n, top_p=top_p, temperature=temperature, max_tokens=max_tokens)
+        sampling_params = SamplingParams(n=n, top_p=top_p, temperature=temperature, max_tokens=max_tokens, logprobs=1)
                # Handle None values for sampling params
         # sampling_params_kwargs = {
         #     'n': n,
