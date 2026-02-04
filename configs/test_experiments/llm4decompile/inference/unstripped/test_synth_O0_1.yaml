@@ -15,6 +15,6 @@ stop_sequences: ['#', '\n\n\n']
 debug: false
 limit: null
 start_from: 0
-devices: "2"
+devices: "6"
 
 add_header_to_prompt: false
