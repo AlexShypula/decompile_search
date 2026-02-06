@@ -1,0 +1,96 @@
+# Basic SFT (Supervised Fine-Tuning) Configuration
+# This config provides sensible defaults for most SFT training scenarios
+
+# =============================================================================
+# DATASET CONFIGURATION
+# =============================================================================
+input_jsonl: 
+  - "/workspaces/decompile_search/data/exebench_mining/merged_datasets/late-december-pairs/idioms/finalized_dataset/big_dataset_edit_with_ghidra_O0_O2_prompt_completions_train_all_udt_and_big_edit.jsonl"
+
+validation_jsonl:
+  # - "/vast/projects/obastani/llms-code/shypula/decompile_search_workspace/exebench_mining/merged_datasets/late-december-pairs/idioms/finalized_dataset/idioms_edit_with_ghidra_O0_O2_prompt_completions_valid.jsonl"
+  - "/workspaces/decompile_search/data/exebench_mining/stripped_mining/inference_22b_n1_stripped/training_pairs/edit_with_ghidra_prompt_completion_valid_real_O0_O2.jsonl"
+  - "/workspaces/decompile_search/data/exebench_mining/stripped_mining/inference_22b_n1_stripped/training_pairs/edit_with_ghidra_prompt_completion_valid_synth_O0_O2.jsonl"
+
+output_directory: "/workspaces/decompile_search/data/models/merged_training/edit_with_ghidra_stripped_idoms_with_big_edit_half"    # Where to save the trained model
+
+# Dataset column names (adjust to match your data format)
+prompt_column: "prompt"        # Column containing the input prompts
+completion_column: "completion" # Column containing the target completions
+
+# =============================================================================
+# MODEL CONFIGURATION  
+# =============================================================================
+model_name_or_path: "/workspaces/decompile_search/data/models/stripped_deps_first_no_redundant_22b_batch_big_v2/checkpoint-1860/"  # Base model to fine-tune
+torch_dtype: "bfloat16"        # Use bfloat16 for better stability than float16
+# device_map: "auto"             # Automatically distribute model across GPUs
+trust_remote_code: true        # Allow custom model code
+
+# CUDA configuration (optional - specify which GPUs to use)
+cuda_visible_devices: "0,1,2,3"    # null = use all GPUs, or specify like "0,1"
+
+# =============================================================================
+# DATASET PARAMETERS
+# =============================================================================
+# max_input_length: 2560
+# max_output_length: 1024         # Max tokens for completions
+# max_seq_length: 3584
+
+max_input_length: 4096
+max_output_length: 1024         # Max tokens for completions
+max_seq_length: 5120
+
+# =============================================================================
+# TRAINING PARAMETERS
+# =============================================================================
+num_train_epochs: 2            # Number of training epochs
+per_device_train_batch_size: 1 # Batch size per GPU (reduced for 3B model)
+gradient_accumulation_steps: 66 # Accumulate gradients over N steps (increased to maintain effective batch size)
+learning_rate: 5e-7         # Learning rate (2e-5 is a good default for LLMs)
+warmup_steps: 1000             # Number of warmup steps
+
+# =============================================================================
+# OPTIMIZATION SETTINGS
+# =============================================================================
+fp16: false                   # Use float16 precision (set to true if bfloat16 not supported)
+bf16: true                    # Use bfloat16 precision (recommended)
+gradient_checkpointing: true  # Save memory by recomputing gradients
+group_by_length: true        # Group samples by length for efficiency
+use_fsdp: true
+fsdp_offload_params: true
+
+# =============================================================================
+# VALIDATION/EVALUATION
+# =============================================================================
+val_size: 1000                # Use 1000 examples of data for validation
+do_eval: true                 # Enable evaluation during training
+eval_steps: 30               # Evaluate every 50 training steps
+
+# =============================================================================
+# LOGGING AND SAVING
+# =============================================================================
+logging_steps: 5             # Log metrics every 10 steps
+save_steps: 30               # Save checkpoint every 500 steps
+save_total_limit: 2           # Keep only 2 most recent checkpoints
+load_best_model_at_end: true  # Load best checkpoint at end of training
+metric_for_best_model: "eval_loss"  # Use validation loss to select best model
+greater_is_better: false      # Lower loss is better
+max_grad_norm: 1.0
+
+# =============================================================================
+# EXPERIMENT TRACKING (Optional)
+# =============================================================================
+report_to: "wandb"             # Options: "none", "wandb", "tensorboard"
+# Uncomment below if using wandb:
+wandb_project: "decompile-search"
+wandb_run_name: "edit-with-ghidra-train-merged-training-stripped-idoms-with-big-edit-half"
+wandb_tags: ["sft", "llama", "edit-with-ghidra", "train-merged-training-stripped-idoms-with-big-edit-half", "22b", "llm4decomp"]
+
+# =============================================================================
+# MISC SETTINGS
+# =============================================================================
+seed: 42                      # Random seed for reproducibility
+dataloader_pin_memory: false  # Pin memory for data loading (can help with speed)
+
+
+
