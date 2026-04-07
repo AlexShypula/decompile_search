@@ -342,6 +342,13 @@ def decomp_header_source_prompt(decompiled_header: str, decompiled_source: str, 
     return prompt
 
 
+def decomp_identifier_dict_prompt(decompiled_header: str, decompiled_source: str, predicted_code: str, goal_condition_label: Optional[str] = None) -> str:
+    prompt = decomp_header_source_prompt(decompiled_header, decompiled_source, goal_condition_label)
+    prompt += predicted_code.strip() + "\n"
+    prompt += f"// What is the identifier mapping\n" 
+    return prompt 
+
+
 def clean_redundant_deps(header: str) -> str:
     """Clean the redundant dependencies"""
     new_lines = []
@@ -376,8 +383,38 @@ def build_header_source_target(header: str, source: str,
             return json.dumps({"deps": header, "source": source}, indent=4)
         case _:
             raise ValueError(f"Invalid strategy: {strategy}")
-    
-    
+        
+def append_decomp_identifier_to_header_source_target(
+    header_source_target: str,
+    decomp_identifier_dict_str: str
+) -> str:
+    target = header_source_target + "\n" 
+    target += f"// Decomp Identifier Dict\n{decomp_identifier_dict_str}"
+    return target
+
+def parse_decomp_identifier_dict_from_predicted_code(prediction: str) -> dict:
+    predicted_lines = prediction.split("\n")
+    source_lines = [] 
+    decomp_identifier_dict_lines = []
+    source_finished = False 
+    for line in predicted_lines:
+        if line.strip() == "// Decomp Identifier Dict":
+            break 
+        if not source_finished:
+            source_lines.append(line)
+        else:
+            decomp_identifier_dict_lines.append(line)
+    decomp_identifier_dict_str = "\n".join(decomp_identifier_dict_lines)
+    try: 
+        decomp_identifier_dict = json.loads(decomp_identifier_dict_str)
+    except Exception as e:
+        logger.warning(f"Failed to parse decomp identifier dict: {traceback.format_exc()}")
+        decomp_identifier_dict = {}
+        
+    return {"source": "\n".join(source_lines), 
+            "decomp_identifier_dict": decomp_identifier_dict, 
+            "decomp_identifier_dict_str": decomp_identifier_dict_str}
+
 def reformat_header_source_pair(header_source_pair: str, 
                                 strategy: str = "deps_first") -> str:
     assert strategy in ["deps_first", "source_first", "serialize_dict"] 

@@ -2503,6 +2503,60 @@ class ExebenchEvaluator:
         
         return func_ranges
     
+    def parse_symtab(self, executable) -> Dict[str, Dict]:
+        """Parse all symbols from the executable's symbol table using nm.
+        
+        Returns a dict keyed by symbol name, with each value containing:
+            - addr: int address (or None for undefined symbols)
+            - size: int size (or None if not reported)
+            - sym_type: single-char nm type code (T, B, D, R, etc.)
+        """
+        symbols = {}
+        cmd = f"nm -S {executable}"
+        try:
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+            if result.returncode != 0:
+                raise RuntimeError(f"nm failed for {executable}: {result.stderr.strip()}")
+            for line in result.stdout.strip().split('\n'):
+                if not line.strip():
+                    continue
+                parts = line.split()
+                if len(parts) == 4:
+                    # addr size type name
+                    hex_addr = str(parts[0])
+                    addr = int(parts[0], 16)
+                    size = int(parts[1], 16)
+                    sym_type = parts[2]
+                    name = parts[3]
+                    symbols[name] = {'addr': addr, 'size': size, 'sym_type': sym_type, 'hex_addr': hex_addr}
+                # elif len(parts) == 3:
+                #     # addr type name  (no size reported)
+                #     try:
+                #         addr = int(parts[0], 16)
+                #         hex_addr = parts[0]
+                #     except ValueError:
+                #         addr = None
+                #     size = None
+                #     sym_type = parts[1]
+                #     name = parts[2]
+                # elif len(parts) == 2:
+                #     # undefined symbols: "U name" or "w name"
+                #     addr = None
+                #     size = None
+                #     sym_type = parts[0]
+                #     name = parts[1]
+                else:
+                    continue
+        except RuntimeError:
+            raise
+        except Exception as e:
+            raise RuntimeError(f"Failed to parse symtab for {executable}: {traceback.format_exc()}")
+        
+        if len(symbols) == 0:
+            raise RuntimeError(f"No symbols found for {executable}")
+        
+        return symbols
+    
     # def _replace_stripped_func_name(self, decompiled_func, verbose=False): 
         
     #     # if override_deps is not None:

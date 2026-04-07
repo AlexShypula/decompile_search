@@ -1,0 +1,29 @@
+input_jsonl:
+  - /workspaces/decompile_search/data/exebench_mining/merged_test_sets/merged_test_real_with_stripped_and_hexrays_1000.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/merged_test_sets/merged_test_real_with_stripped_and_hexrays_1000.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/merged_test_sets/merged_test_synth_with_stripped_and_hexrays_1000.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/merged_test_sets/merged_test_synth_with_stripped_and_hexrays_1000.jsonl
+
+input_columns:
+  - "strip_decompile_-O0"
+  - "strip_decompile_-O2"
+  - "strip_decompile_-O0"
+  - "strip_decompile_-O2"
+
+opt_levels:
+  - "-O0"
+  - "-O2"
+  - "-O0"
+  - "-O2"
+
+data_type:
+  - "real"
+  - "real"
+  - "synthetic"
+  - "synthetic"
+
+output_directory: /workspaces/decompile_search/data/exebench_mining/identifier_mapping/test_sets
+
+n_jobs: 70
+compiler_flags: "-lm -pipe"
+debug: false
