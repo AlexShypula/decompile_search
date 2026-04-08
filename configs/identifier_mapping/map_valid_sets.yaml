@@ -1,0 +1,29 @@
+input_jsonl:
+  - /workspaces/decompile_search/data/exebench_mining/valid_real/results_stripped_decompile_successful_exe_merged_subset_hex-rays_O0_O2_inner_subset.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/valid_real/results_stripped_decompile_successful_exe_merged_subset_hex-rays_O0_O2_inner_subset.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/valid_synth/results_stripped_decompile_successful_1495_shuf_hex-rays_O0_O2_inner_subset.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/valid_synth/results_stripped_decompile_successful_1495_shuf_hex-rays_O0_O2_inner_subset.jsonl
+
+input_columns:
+  - "strip_decompile_-O0"
+  - "strip_decompile_-O2"
+  - "strip_decompile_-O0"
+  - "strip_decompile_-O2"
+
+opt_levels:
+  - "-O0"
+  - "-O2"
+  - "-O0"
+  - "-O2"
+
+data_type:
+  - "real"
+  - "real"
+  - "synthetic"
+  - "synthetic"
+
+output_directory: /workspaces/decompile_search/data/exebench_mining/identifier_mapping/valid_sets
+
+n_jobs: 70
+compiler_flags: "-lm -pipe"
+debug: false
