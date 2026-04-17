@@ -1,0 +1,50 @@
+# Example config for the DECAF end-to-end pipeline.
+#
+# Usage:
+#   python scripts/decaf_e2e_pipeline.py --config configs/decaf_e2e_example.yaml
+#   python scripts/decaf_e2e_pipeline.py --config configs/decaf_e2e_example.yaml --stage prepare
+
+# ── Stage 1: prepare ──────────────────────────────────────────────
+binary_path: "/path/to/your/binary"
+output_dir: "pipeline_output"
+base_name: null              # auto-derived from binary filename
+stripped: null                # null = auto-detect, true/false to force
+decompile_column: "strip_decompile_-O0"
+extract_original_bytes: true
+
+# ── Stage 2: infer ────────────────────────────────────────────────
+model_name: "LLM4Binary/llm4decompile-22b-v2"
+inference_devices: "0,1,2,3"
+tensor_parallel_size: 4
+max_model_len: 8192
+gpu_memory_utilization: 0.9
+num_samples: 32
+temperature: 0.7
+top_p: 0.9
+max_tokens: 4096
+stop_sequences: ["#", "\n\n\n"]
+max_batch_size: 8
+add_header_to_prompt: true
+opt_level: "O0"
+
+# ── Stage 3: evaluate ────────────────────────────────────────────
+compiler_flags: "-O0 -fno-inline -fno-builtin -lm"
+eval_stripped_bytes: true
+n_jobs: 8
+max_generations: null         # null = evaluate all
+
+# ── Stage 4: rerank ──────────────────────────────────────────────
+# Strategies applied: log-prob, byte-dist, vanilla verifier (if model set)
+logprob_alpha: 0.6
+verifier_model_path: null     # set to classifier model path for vanilla reranking
+verifier_devices: "0,1,2,3"  # len(devices) = tensor_parallel_size for verifier
+
+# ── General ───────────────────────────────────────────────────────
+limit: null                   # null = process all functions
+debug: false
+stages:
+  - prepare
+  - infer
+  - evaluate
+  - rerank
+  - merge

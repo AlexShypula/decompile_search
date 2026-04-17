@@ -74,6 +74,23 @@ def no_inline(code):
         pattern = r'(\s*)inline\s+(?=\w+\s+\w+\s*\()'
         return re.sub(pattern, r'\1', code, flags=re.MULTILINE)
     return code
+
+
+def ensure_used_attribute(code):
+    """Add __attribute__((used)) to static functions so GCC -O2 doesn't
+    eliminate them as dead code when compiled in isolation (no callers).
+
+    Only targets ``static`` at column 0 (function definitions), never
+    indented local ``static`` variables or occurrences inside comments."""
+    if "static" not in code or "__attribute__((used))" in code:
+        return code
+    return re.sub(
+        r'^(static\s)',
+        r'__attribute__((used)) \1',
+        code,
+        count=1,
+        flags=re.MULTILINE,
+    )
     
 
 BUILTIN_FUNCTIONS = {
@@ -902,6 +919,7 @@ class ExebenchEvaluator:
         """
         
         decompiled_func = no_inline(decompiled_func)
+        decompiled_func = ensure_used_attribute(decompiled_func)
         decompiled_func = avoid_builtin_conflicts_content(decompiled_func)
         # Select data source
         data_dict = self.synthetic if is_synthetic else self.real
@@ -1381,7 +1399,7 @@ class ExebenchEvaluator:
             
             # Only display the command if debug logging is enabled
             if logger.isEnabledFor(logging.DEBUG):
-                logger.debug(f"Running GhidraFunctionCPPExporter with command: {cmd}")
+                logger.debug(f"Running GhidraFunctionCPPExporter with command:  {cmd}")
             # Run the exporter with the environment variables
             try:
                 if logger.isEnabledFor(logging.DEBUG):
@@ -2638,9 +2656,10 @@ class ExebenchEvaluator:
     
     
     def _compile_to_object_file(self, decompiled_func, is_synthetic, 
-                                compiler_flags, decompiled_deps=None, use_exebench_deps=True, compile_timeout=DEFAULT_COMPILE_TIMEOUT): 
+                                compiler_flags, compiler_type="gcc", decompiled_deps=None, use_exebench_deps=True, compile_timeout=DEFAULT_COMPILE_TIMEOUT): 
          
         decompiled_func = no_inline(decompiled_func)
+        decompiled_func = ensure_used_attribute(decompiled_func)
         decompiled_func = avoid_builtin_conflicts_content(decompiled_func)
         # Select data source
         data_dict = self.synthetic if is_synthetic else self.real
@@ -2701,7 +2720,7 @@ class ExebenchEvaluator:
             return return_dict
             
         # Step 2: Compile the implementation file to object file
-        impl_cmd = f"gcc -c -fcommon {flags} -o {impl_obj_file_path} {impl_file_path}"
+        impl_cmd = f"{compiler_type} -c -fcommon {flags} -o {impl_obj_file_path} {impl_file_path}"
         try:
             assert os.path.exists(impl_file_path), f"Implementation file {impl_file_path} does not exist"
             subprocess.run(impl_cmd, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=compile_timeout)
@@ -2724,9 +2743,11 @@ class ExebenchEvaluator:
         raise NotImplementedError("Should not reach here")
             
 
-    def obtain_object_bytes(self, decompiled_func, compiler_flags, compile_timeout=DEFAULT_COMPILE_TIMEOUT, 
+    def obtain_object_bytes(self, decompiled_func, compiler_flags, compiler_type="gcc", compile_timeout=DEFAULT_COMPILE_TIMEOUT, 
                             eval_stripped_bytes=True, decompiled_deps=None, use_exebench_deps=True, 
-                            override_func_name=None, return_disassembly=False):
+                            override_func_name=None, return_disassembly=False): 
+        
+        assert compiler_type in ["gcc", "clang"]
         
         if override_func_name is None:
             logging.critical(f"Override func name is None, using self.func_name: {self.func_name}... this should not happen")
@@ -2751,7 +2772,7 @@ class ExebenchEvaluator:
 
         is_synthetic = False if self.real["available"] else True ## if real is available, then we are compiling for the synthetic data type
         
-        object_compile_dict = self._compile_to_object_file(decompiled_func, is_synthetic, compiler_flags, decompiled_deps=decompiled_deps, use_exebench_deps=use_exebench_deps, compile_timeout=compile_timeout)
+        object_compile_dict = self._compile_to_object_file(decompiled_func, is_synthetic, compiler_flags, compiler_type=compiler_type, decompiled_deps=decompiled_deps, use_exebench_deps=use_exebench_deps, compile_timeout=compile_timeout)
         object_file_path = object_compile_dict["object_file_path"]
         result.update(object_compile_dict)
         if result["compilation_failed"]:
@@ -2804,7 +2825,7 @@ class ExebenchEvaluator:
                            compiler_flags=None, compile_timeout=DEFAULT_COMPILE_TIMEOUT,
                            decompiled_deps=None, use_exebench_deps=True, override_func_name=None, 
                            function_name_strategy="reference", decompiled_func_name=None, 
-                           return_disassembly=True):
+                           return_disassembly=True, object_compiler_type="gcc"):
         
         assert function_name_strategy in ["reference", "tree_sitter_extract", "predict"]
         if function_name_strategy == "predict":
@@ -2837,19 +2858,22 @@ class ExebenchEvaluator:
         
         # 2. Get object bytes for reference and decompiled
         ref_object_dict = self.obtain_object_bytes(self.func_def, 
-                                                   compiler_flags, compile_timeout, 
+                                                   compiler_flags,
+                                                   compiler_type="gcc",  # reference always uses gcc
+                                                   compile_timeout=compile_timeout, 
                                                    eval_stripped_bytes=eval_stripped_bytes, 
                                                    override_func_name=self.func_name)
         
         
         decompiled_object_dict = self.obtain_object_bytes(decompiled_func,
-                                                            compiler_flags, compile_timeout, 
-                                                            # override_deps=override_deps, 
-                                                            decompiled_deps=decompiled_deps, use_exebench_deps=use_exebench_deps,
+                                                            compiler_flags,
+                                                            compiler_type=object_compiler_type,
+                                                            compile_timeout=compile_timeout, 
+                                                            decompiled_deps=decompiled_deps,
+                                                            use_exebench_deps=use_exebench_deps,
                                                             eval_stripped_bytes=eval_stripped_bytes, 
                                                             override_func_name=override_func_name,
                                                             return_disassembly=True)
-       
         
         decompiled_object_bytes = decompiled_object_dict["bytes"]
         decompiled_object_disassembly = decompiled_object_dict["disassembly"]
@@ -2861,6 +2885,10 @@ class ExebenchEvaluator:
         )
         ref_bytes_len = len(ref_bytes)
         reloc_norm_dist = reloc_edit_distance / ref_bytes_len
+        
+        raw_edit_distance = editdistance.eval(ref_bytes, decompiled_object_bytes)
+        raw_norm_dist = raw_edit_distance / ref_bytes_len
+        raw_exact_match = raw_edit_distance == 0
             
         # 4. Compute raw object edit distance
         ref_object_bytes = ref_object_dict["bytes"]
@@ -2890,6 +2918,9 @@ class ExebenchEvaluator:
             stripped_decompiled_object_bytes = decompiled_object_dict["stripped_bytes"]
             stripped_object_edit_distance = editdistance.eval(stripped_ref_object_bytes, stripped_decompiled_object_bytes) 
             stripped_norm_dist = stripped_object_edit_distance / ref_bytes_len
+            stripped_raw_edit_distance = editdistance.eval(stripped_ref_bytes, stripped_decompiled_object_bytes)
+            stripped_raw_norm_dist = stripped_raw_edit_distance / ref_bytes_len
+            stripped_raw_exact_match = stripped_raw_edit_distance == 0
             stripped_reloc_edit_distance, _ = byte_dist.print_match_summary(
             stripped_ref_bytes,
             decompiled_object_dict["stripped_bytes"],
@@ -2914,6 +2945,9 @@ class ExebenchEvaluator:
             stripped_reloc_norm_dist = float('inf')
             stripped_reloc_exact_match = False
             stripped_object_exact_match = False
+            stripped_raw_edit_distance = float('inf')
+            stripped_raw_norm_dist = float('inf')
+            stripped_raw_exact_match = False
             stripped_ref_bytes = None
             stripped_ref_hexdump_bytes = None
             stripped_ref_disassembly = None
@@ -2929,6 +2963,9 @@ class ExebenchEvaluator:
             "object_norm_dist": object_norm_dist,
             "reloc_exact_match": reloc_exact_match,
             "object_exact_match": object_exact_match,
+            "raw_edit_distance": raw_edit_distance,
+            "raw_norm_dist": raw_norm_dist,
+            "raw_exact_match": raw_exact_match,
             "ref_bytes": ref_bytes,
             "ref_object_bytes": ref_object_bytes,
             "decompiled_object_bytes": decompiled_object_bytes,
@@ -2942,6 +2979,9 @@ class ExebenchEvaluator:
             "hexdump_stripped_decompiled_object_bytes": decompiled_object_dict["hexdump_stripped_bytes"],
             "stripped_object_edit_distance": stripped_object_edit_distance,
             "stripped_norm_dist": stripped_norm_dist,
+            "stripped_raw_edit_distance": stripped_raw_edit_distance,
+            "stripped_raw_norm_dist": stripped_raw_norm_dist,
+            "stripped_raw_exact_match": stripped_raw_exact_match,
             "stripped_reloc_edit_distance": stripped_reloc_edit_distance,
             "stripped_reloc_norm_dist": stripped_reloc_norm_dist,
             "stripped_reloc_exact_match": stripped_reloc_exact_match,

@@ -3,7 +3,8 @@
 
 # Input/Output
 input_file: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/detailed_results.jsonl"
-output_dir: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/_debug_O0_8B_valid_search_results_edit_w_ghidra"
+# output_dir: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/_debug_O0_8B_valid_search_results_edit_w_ghidra"
+output_dir: "/workspaces/decompile_search/data/exebench_mining/valid_real/reeval_results_caching_no_strip/inference_22b_n1_ghidra_O0/evaluated_results/O0_8B_valid_search_results_edit_w_ghidra"
 
 # Model paths
 # edit_model_path: "/workspaces/decompile_search/data/models/train_real_simple_io/edit_with_ghidra_O0_llama1B/checkpoint-18380"
@@ -60,7 +61,7 @@ limit: null                                         # Process only 1 sample for 
 start_from: 0                                      # Start from first sample
 shuffle: true
 seed: 42
-devices: "7"                                       # Use only first GPU
+devices: "5"                                       # Use only first GPU
 
 # Reward function weights (must sum to 1.0)
 compilation_weight: 0.25                           # Weight for compilation success

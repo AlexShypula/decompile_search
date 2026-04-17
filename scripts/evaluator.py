@@ -98,7 +98,15 @@ class EvalConfig:
     
 def process_row(row, args: EvalConfig):
     reference_output = row.get("reference_output")
-    generations = row.get(args.generations_column, [])
+    
+    if "decompile" in args.generations_column and ".source" in args.generations_column:
+        generations_column = args.generations_column.replace(".source", "")
+        ghidra_no_header = True 
+    else: 
+        generations_column = args.generations_column
+        ghidra_no_header = False
+        
+    generations = row.get(generations_column, [])
     
     # Handle ghidra decompilation format (dict with header/source) - wrap in list
     if "decompile" in args.generations_column:
@@ -126,8 +134,12 @@ def process_row(row, args: EvalConfig):
             evaluator = ExebenchEvaluator(row, save_cache=args.save_cache)
             # this is for ghidra evals only
             if "decompile" in args.generations_column: 
-                deps = gen['header']
-                gen = gen['source']
+                if ghidra_no_header:
+                    deps = None
+                    gen = gen['source']
+                else:
+                    deps = gen['header']
+                    gen = gen['source']
             elif args.parse_idioms_prediction:
                 # gen = parse_idioms_prediction(gen, deps_strategy=args.extract_deps_strategy)
                 idioms_dict = parse_idioms_prediction(gen)
@@ -165,6 +177,12 @@ def process_row(row, args: EvalConfig):
             reloc_norm_stripped_dist = eval_result.get("stripped_reloc_norm_dist", float('inf'))
             object_norm_stripped_dist = eval_result.get("stripped_norm_dist", float('inf'))
             
+            # Raw edit distances (no relocation masking)
+            raw_norm_dist = eval_result.get("raw_norm_dist", float('inf'))
+            raw_exact_match = eval_result.get("raw_exact_match", False)
+            stripped_raw_norm_dist = eval_result.get("stripped_raw_norm_dist", float('inf'))
+            stripped_raw_exact_match = eval_result.get("stripped_raw_exact_match", False)
+            
             reloc_exact_match = eval_result.get("reloc_exact_match", False)
             object_exact_match = eval_result.get("object_exact_match", False)
             reloc_exact_match_stripped = eval_result.get("stripped_reloc_exact_match", False)
@@ -198,6 +216,10 @@ def process_row(row, args: EvalConfig):
             idx_result["object_norm_dist"] = object_norm_dist
             idx_result["reloc_norm_stripped_dist"] = reloc_norm_stripped_dist
             idx_result["object_norm_stripped_dist"] = object_norm_stripped_dist
+            idx_result["raw_norm_dist"] = raw_norm_dist
+            idx_result["raw_exact_match"] = raw_exact_match
+            idx_result["stripped_raw_norm_dist"] = stripped_raw_norm_dist
+            idx_result["stripped_raw_exact_match"] = stripped_raw_exact_match
             idx_result["reloc_exact_match"] = reloc_exact_match
             idx_result["object_exact_match"] = object_exact_match
             idx_result["reloc_exact_match_stripped"] = reloc_exact_match_stripped
@@ -249,13 +271,24 @@ def compute_best_of_n_stats(all_results, output_dir):
     """Compute best-of-N statistics for compilation, runtime, io_correct, and io_percentage."""
     # all_results: list of row_results dicts (each maps gen_idx to result dict)
     max_generations = 0
+    n_empty_results = 0
+    n_invalid_results = 0
     for row_results in all_results:
         if not isinstance(row_results, dict):
             logging.critical(f"Row results is not a dict: {row_results}")
+            n_invalid_results += 1
+            continue
+        if not row_results:
+            n_empty_results += 1
             continue
         max_idx = max((int(k) for k in row_results.keys() if str(k).isdigit()), default=-1)
         if max_idx + 1 > max_generations:
             max_generations = max_idx + 1
+    
+    if n_empty_results > 0:
+        logging.warning(f"Skipping {n_empty_results} rows with empty results (no generations evaluated)")
+    if n_invalid_results > 0:
+        logging.warning(f"Skipping {n_invalid_results} rows with invalid (non-dict) results")
 
     best_of_n_stats = {}
     for N in range(1, max_generations + 1):
@@ -269,6 +302,8 @@ def compute_best_of_n_stats(all_results, output_dir):
         n_found_object_exact_match = 0
         n_found_stripped_reloc_exact_match = 0
         n_found_stripped_object_exact_match = 0
+        n_found_raw_exact_match = 0
+        n_found_stripped_raw_exact_match = 0
         io_percentages = []
         asm_distances = []
         c_distances = []
@@ -276,6 +311,8 @@ def compute_best_of_n_stats(all_results, output_dir):
         object_distances = []
         stripped_reloc_distances = []
         stripped_object_distances = []
+        raw_distances = []
+        stripped_raw_distances = []
         for row_results in all_results:
             if not isinstance(row_results, dict):
                 logging.critical(f"Row results is not a dict: {row_results}")
@@ -290,6 +327,8 @@ def compute_best_of_n_stats(all_results, output_dir):
             found_object_exact_match = False
             found_stripped_reloc_exact_match = False
             found_stripped_object_exact_match = False
+            found_raw_exact_match = False
+            found_stripped_raw_exact_match = False
             best_io_percentage = 0.0
             best_asm_distance = float('inf')
             best_c_distance = float('inf')
@@ -297,6 +336,8 @@ def compute_best_of_n_stats(all_results, output_dir):
             best_object_distance = float('inf')
             best_stripped_reloc_distance = float('inf')
             best_stripped_object_distance = float('inf')
+            best_raw_distance = float('inf')
+            best_stripped_raw_distance = float('inf')
             # Sort keys to ensure consistent "first N" selection (handle both string and int keys)
             available_keys = sorted(row_results.keys(), key=lambda x: int(x) if str(x).isdigit() else float('inf'))
             for i, key in enumerate(available_keys[:N]):
@@ -321,6 +362,10 @@ def compute_best_of_n_stats(all_results, output_dir):
                     found_stripped_reloc_exact_match = True
                 if res.get("object_exact_match_stripped", False):
                     found_stripped_object_exact_match = True
+                if res.get("raw_exact_match", False):
+                    found_raw_exact_match = True
+                if res.get("stripped_raw_exact_match", False):
+                    found_stripped_raw_exact_match = True
                 best_io_percentage = max(best_io_percentage, res.get("io_percentage", 0.0))
                 best_asm_distance = min(best_asm_distance, res.get("asm_dist", float('inf')))
                 best_c_distance = min(best_c_distance, res.get("c_dist", float('inf')))
@@ -328,6 +373,8 @@ def compute_best_of_n_stats(all_results, output_dir):
                 best_object_distance = min(best_object_distance, res.get("object_norm_dist", float('inf')))
                 best_stripped_reloc_distance = min(best_stripped_reloc_distance, res.get("reloc_norm_stripped_dist", float('inf')))
                 best_stripped_object_distance = min(best_stripped_object_distance, res.get("object_norm_stripped_dist", float('inf')))
+                best_raw_distance = min(best_raw_distance, res.get("raw_norm_dist", float('inf')))
+                best_stripped_raw_distance = min(best_stripped_raw_distance, res.get("stripped_raw_norm_dist", float('inf')))
             if found_compile:
                 n_compile += 1
             if found_compile_and_link:
@@ -346,6 +393,10 @@ def compute_best_of_n_stats(all_results, output_dir):
                 n_found_stripped_reloc_exact_match += 1
             if found_stripped_object_exact_match:
                 n_found_stripped_object_exact_match += 1
+            if found_raw_exact_match:
+                n_found_raw_exact_match += 1
+            if found_stripped_raw_exact_match:
+                n_found_stripped_raw_exact_match += 1
             io_percentages.append(best_io_percentage)
             asm_distances.append(best_asm_distance)
             c_distances.append(best_c_distance)
@@ -353,6 +404,8 @@ def compute_best_of_n_stats(all_results, output_dir):
             object_distances.append(best_object_distance)
             stripped_reloc_distances.append(best_stripped_reloc_distance)
             stripped_object_distances.append(best_stripped_object_distance)
+            raw_distances.append(best_raw_distance)
+            stripped_raw_distances.append(best_stripped_raw_distance)
         best_of_n_stats[N] = {
             "n_rows": n_rows,
             "compile_success_rate": n_compile / n_rows if n_rows else 0,
@@ -364,6 +417,8 @@ def compute_best_of_n_stats(all_results, output_dir):
             "object_exact_match_success_rate": n_found_object_exact_match / n_rows if n_rows else 0,
             "stripped_reloc_exact_match_success_rate": n_found_stripped_reloc_exact_match / n_rows if n_rows else 0,
             "stripped_object_exact_match_success_rate": n_found_stripped_object_exact_match / n_rows if n_rows else 0,
+            "raw_exact_match_success_rate": n_found_raw_exact_match / n_rows if n_rows else 0,
+            "stripped_raw_exact_match_success_rate": n_found_stripped_raw_exact_match / n_rows if n_rows else 0,
             "mean_best_io_percentage": sum(io_percentages) / len(io_percentages) if io_percentages else 0,
             "mean_best_asm_distance": sum(asm_distances) / len(asm_distances) if asm_distances else 0,
             "mean_best_c_distance": sum(c_distances) / len(c_distances) if c_distances else 0, 
@@ -371,6 +426,8 @@ def compute_best_of_n_stats(all_results, output_dir):
             "mean_best_object_distance": sum(object_distances) / len(object_distances) if object_distances else 0,
             "mean_best_stripped_reloc_distance": sum(stripped_reloc_distances) / len(stripped_reloc_distances) if stripped_reloc_distances else 0,
             "mean_best_stripped_object_distance": sum(stripped_object_distances) / len(stripped_object_distances) if stripped_object_distances else 0,
+            "mean_best_raw_distance": sum(raw_distances) / len(raw_distances) if raw_distances else 0,
+            "mean_best_stripped_raw_distance": sum(stripped_raw_distances) / len(stripped_raw_distances) if stripped_raw_distances else 0,
         }
     # Save to JSON
     out_json = os.path.join(output_dir, "best_of_n_stats.json")

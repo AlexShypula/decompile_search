@@ -1,0 +1,40 @@
+# PhantasmagoriaStripped.o — stripped 32-bit ELF relocatable object
+
+binary_path: "/workspaces/decompile_search/data/downstream/phantasmagoria/PhantasmagoriaStripped.o"
+output_dir: "pipeline_output/phantasmagoria_stripped"
+stripped: true
+decompile_column: "decompile_-O0"
+extract_original_bytes: true
+# .text in Ghidra address space for this .o file (base 0x10000, size 0xa4e).
+# Without this, Ghidra misanalyzes .eh_frame data as code.
+ghidra_address_set: "0x10000-0x10a4d"
+
+model_name: "/workspaces/decompile_search/data/models/jan_experiments/stripped_unstripped_22b_unstripped_stop/checkpoint-4170"
+inference_devices: "0,1,2,3"
+tensor_parallel_size: 4
+max_model_len: 8192
+gpu_memory_utilization: 0.9
+num_samples: 256
+temperature: 0.7
+top_p: 0.9
+max_tokens: 4096
+stop_sequences: ["#", "\n\n\n"]
+max_batch_size: 8
+add_header_to_prompt: true
+opt_level: "O2"
+
+compiler_flags: "-m32 -O2 -fno-inline -fno-builtin -Wno-implicit-function-declaration -Wno-attributes -lm"
+eval_stripped_bytes: true
+n_jobs: 4
+
+logprob_alpha: 0.6
+verifier_model_path: "/workspaces/decompile_search/data/models/verifier-late-december/O0_O2_32b_classifier_big_object_corrected_stripped/checkpoint-9200"
+verifier_devices: "0,1,2,3"
+
+debug: false
+stages:
+  - prepare
+  - infer
+  - evaluate
+  - rerank
+  - merge

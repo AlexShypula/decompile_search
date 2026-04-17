@@ -54,6 +54,8 @@ class Config:
     limit: Optional[int] = None
     debug: bool = False
     generations_column: str = "generations"
+    compiler_type: str = "gcc"
+
     
     def _resolve_unions(self, value):
         if isinstance(value, str):
@@ -113,50 +115,82 @@ def process_row(row, config):
             except Exception as e:
                 logger.error(f"Failed to extract stripped ref bytes for {row['fname']} at {optimization_level}: {e}")
                 
-        ## 2. extract bytes + disas 
+    ## 2. extract bytes + disas 
+    
+    # new_results = copy.deepcopy(row["results"])
+    new_results = {}
+    for idx, result_dict in row["results"].items():
+        new_result = copy.deepcopy(result_dict)
         
-        # new_results = copy.deepcopy(row["results"])
-        new_results = {}
-        for idx, result_dict in row["results"].items():
-            new_result = copy.deepcopy(result_dict)
-            
-            extracted_decompiled_func = new_result["generated_func"]
-            matching_generation = row[config.generations_column][int(idx)]
-            assert extracted_decompiled_func in matching_generation, f"Extracted decompiled function {extracted_decompiled_func} is not in matching generation {matching_generation}"
-            
-            for optimization_level in config.optimization_levels:
-                if config.use_ref_deps:
-                    object_byte_dict = ee.obtain_object_bytes(
-                        decompiled_func=extracted_decompiled_func,
-                        compiler_flags=f"{config.compiler_flags} {optimization_level}", 
-                        eval_stripped_bytes=True,
-                        use_exebench_deps=True,
-                        # override_deps=None,
-                        return_disassembly=True, 
-                        override_func_name=row["fname"]
-                    )
-                else:
-                    # use the full matching generation which should contain the deps; whereas deps may not be saved in the result 
-                    object_byte_dict = ee.obtain_object_bytes(
-                        decompiled_func=matching_generation,
-                        compiler_flags=f"{config.compiler_flags} {optimization_level}", 
-                        eval_stripped_bytes=True,
-                        use_exebench_deps=False, 
-                        # override_deps=None,
-                        return_disassembly=True, 
-                        override_func_name=row["fname"]
-                    )
-                
-                new_result[f"object_compilation_failed_{optimization_level}"] = object_byte_dict["compilation_failed"]
-                new_result[f"object_compilation_errors_{optimization_level}"] = object_byte_dict["compilation_errors"]
-                new_result[f"object_hexdump_bytes_{optimization_level}"] = object_byte_dict["hexdump_bytes"]
-                new_result[f"object_hexdump_stripped_bytes_{optimization_level}"] = object_byte_dict["hexdump_stripped_bytes"]
-                new_result[f"object_disassembly_{optimization_level}"] = object_byte_dict["disassembly"]
-                new_result[f"object_stripped_disassembly_{optimization_level}"] = object_byte_dict["stripped_disassembly"]
-                
-            new_results[idx] = new_result
+        extracted_decompiled_func = new_result["generated_func"]
+        matching_generation = row[config.generations_column][int(idx)]
+        assert extracted_decompiled_func in matching_generation, f"Extracted decompiled function {extracted_decompiled_func} is not in matching generation {matching_generation}"
         
-        row["results"] = new_results
+        for optimization_level in config.optimization_levels:
+            if config.use_ref_deps:
+                object_byte_dict = ee.obtain_object_bytes(
+                    decompiled_func=extracted_decompiled_func,
+                    compiler_flags=f"{config.compiler_flags} {optimization_level}", 
+                    eval_stripped_bytes=True,
+                    use_exebench_deps=True,
+                    # override_deps=None,
+                    return_disassembly=True, 
+                    override_func_name=row["fname"], 
+                    compiler_type=config.compiler_type
+                )
+                evaluated_byte_dist = ee.evaluate_byte_dist(
+                    data_type=config.data_type,
+                    decompiled_func=extracted_decompiled_func,
+                    eval_stripped_bytes=True,
+                    use_exebench_deps=True,
+                    compiler_flags=f"{config.compiler_flags} {optimization_level}",
+                    object_compiler_type=config.compiler_type,
+                    return_disassembly=True,
+                    override_func_name=row["fname"]
+                )
+            else:
+                # use the full matching generation which should contain the deps; whereas deps may not be saved in the result 
+                object_byte_dict = ee.obtain_object_bytes(
+                    decompiled_func=matching_generation,
+                    compiler_flags=f"{config.compiler_flags} {optimization_level}", 
+                    eval_stripped_bytes=True,
+                    use_exebench_deps=False, 
+                    # override_deps=None,
+                    return_disassembly=True, 
+                    override_func_name=row["fname"],
+                    compiler_type=config.compiler_type
+                )
+                evaluated_byte_dist = ee.evaluate_byte_dist(
+                    data_type=config.data_type,
+                    decompiled_func=matching_generation,
+                    eval_stripped_bytes=True,
+                    use_exebench_deps=False,
+                    compiler_flags=f"{config.compiler_flags} {optimization_level}",
+                    object_compiler_type=config.compiler_type,
+                    return_disassembly=True,
+                    override_func_name=row["fname"]
+                )
+            
+            new_result[f"{config.compiler_type}_object_compilation_failed_{optimization_level}"] = object_byte_dict["compilation_failed"]
+            new_result[f"{config.compiler_type}_object_compilation_errors_{optimization_level}"] = object_byte_dict["compilation_errors"]
+            new_result[f"{config.compiler_type}_object_hexdump_bytes_{optimization_level}"] = object_byte_dict["hexdump_bytes"]
+            new_result[f"{config.compiler_type}_object_hexdump_stripped_bytes_{optimization_level}"] = object_byte_dict["hexdump_stripped_bytes"]
+            new_result[f"{config.compiler_type}_object_disassembly_{optimization_level}"] = object_byte_dict["disassembly"]
+            new_result[f"{config.compiler_type}_object_stripped_disassembly_{optimization_level}"] = object_byte_dict["stripped_disassembly"]
+            new_result[f"{config.compiler_type}_reloc_norm_dist_{optimization_level}"] = evaluated_byte_dist["reloc_norm_dist"]
+            new_result[f"{config.compiler_type}_object_norm_dist_{optimization_level}"] = evaluated_byte_dist["object_norm_dist"]
+            new_result[f"{config.compiler_type}_stripped_reloc_norm_dist_{optimization_level}"] = evaluated_byte_dist["stripped_reloc_norm_dist"]
+            new_result[f"{config.compiler_type}_stripped_object_norm_dist_{optimization_level}"] = evaluated_byte_dist["stripped_norm_dist"]
+            
+            new_result[f"{config.compiler_type}_reloc_exact_match_{optimization_level}"] = evaluated_byte_dist["reloc_exact_match"]
+            new_result[f"{config.compiler_type}_object_exact_match_{optimization_level}"] = evaluated_byte_dist["object_exact_match"]
+            new_result[f"{config.compiler_type}_stripped_reloc_exact_match_{optimization_level}"] = evaluated_byte_dist["stripped_reloc_exact_match"]
+            new_result[f"{config.compiler_type}_stripped_object_exact_match_{optimization_level}"] = evaluated_byte_dist["stripped_object_exact_match"]
+            
+            
+        new_results[idx] = new_result
+    
+    row["results"] = new_results
         
     try: 
         ee.clear_cache()

@@ -16,7 +16,9 @@
 # accelerate launch --num_processes=8 src/training/trainer.py --mode sft --config configs/training/edit_with_asm_train_real_simple_io_O0_22b_llama3B.yaml
 
 # Ghidra edit training
-accelerate launch --num_processes=4 src/training/trainer.py --mode sft --config configs/training/edit_with_ghidra_train_real_simple_io_O0_22b_llama3B.yaml --resume_from_checkpoint True
+# accelerate launch --num_processes=4 src/training/trainer.py --mode sft --config configs/training/edit_with_ghidra_train_real_simple_io_O0_22b_llama3B.yaml --resume_from_checkpoint True
+
+accelerate launch --num_processes=4 src/training/trainer.py --mode sft --config /workspaces/decompile_search/configs/training/edit_with_ghidra_train_real_simple_io_O0_O2_22b_llama3B.yaml
 
 # Alternative launch methods:
 # 

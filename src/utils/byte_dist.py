@@ -423,17 +423,60 @@ def disassemble_bytes(byte_data, architecture, options):
     return disassembly
 
 def _reloc_type2size(s):
-    match s:
-        case "R_X86_64_PC32":
-            return 4
-        case "R_X86_64_PLT32":
-            return 4
-        case "R_X86_64_REX_GOTPCRELX":
-            return 4
-        case "R_X86_64_64":
-            return 8
-        case _:
-            assert False, f"Unknown reloc {s}"
+    """Map x86_64 ELF relocation types to their byte sizes.
+    
+    Reference: x86-64 ELF ABI specification
+    """
+    # 1-byte relocations
+    if s in ("R_X86_64_8", "R_X86_64_PC8"):
+        return 1
+    
+    # 2-byte relocations
+    if s in ("R_X86_64_16", "R_X86_64_PC16"):
+        return 2
+    
+    # 4-byte relocations (most common)
+    if s in (
+        "R_X86_64_32",          # Direct 32-bit zero-extended
+        "R_X86_64_32S",         # Direct 32-bit sign-extended
+        "R_X86_64_PC32",        # PC-relative 32-bit
+        "R_X86_64_PLT32",       # PLT 32-bit
+        "R_X86_64_GOTPCREL",    # GOT PC-relative 32-bit
+        "R_X86_64_GOTPCRELX",   # GOT PC-relative 32-bit (relaxable)
+        "R_X86_64_REX_GOTPCRELX", # GOT PC-relative 32-bit (relaxable, REX prefix)
+        "R_X86_64_GOTTPOFF",    # TLS GOT PC-relative 32-bit
+        "R_X86_64_TPOFF32",     # TLS offset 32-bit
+        "R_X86_64_DTPOFF32",    # TLS offset 32-bit (dynamic)
+        "R_X86_64_TLSGD",       # TLS GD 32-bit
+        "R_X86_64_TLSLD",       # TLS LD 32-bit
+        "R_X86_64_GOTOFF64",    # Actually 4 bytes in practice for 32-bit offset
+        "R_X86_64_GOT32",       # GOT entry 32-bit
+        "R_X86_64_SIZE32",      # Size 32-bit
+    ):
+        return 4
+    
+    # 8-byte relocations
+    if s in (
+        "R_X86_64_64",          # Direct 64-bit
+        "R_X86_64_PC64",        # PC-relative 64-bit
+        "R_X86_64_GLOB_DAT",    # Global data (8 bytes)
+        "R_X86_64_JUMP_SLOT",   # Jump slot (8 bytes)
+        "R_X86_64_RELATIVE",    # Relative (8 bytes)
+        "R_X86_64_IRELATIVE",   # Indirect relative (8 bytes)
+        "R_X86_64_TPOFF64",     # TLS offset 64-bit
+        "R_X86_64_DTPOFF64",    # TLS offset 64-bit (dynamic)
+        "R_X86_64_DTPMOD64",    # TLS module ID 64-bit
+        "R_X86_64_SIZE64",      # Size 64-bit
+        "R_X86_64_GOT64",       # GOT entry 64-bit
+        "R_X86_64_GOTPC64",     # GOT PC-relative 64-bit
+        "R_X86_64_PLTOFF64",    # PLT offset 64-bit
+    ):
+        return 8
+    
+    # Unknown - log warning and default to 4 bytes (most common size)
+    import logging
+    logging.warning(f"Unknown reloc type '{s}', defaulting to 4 bytes")
+    return 4
 
 
 def _compute_relocs_byte_range(json_relocs):

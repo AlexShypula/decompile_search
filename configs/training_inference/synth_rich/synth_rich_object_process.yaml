@@ -5,30 +5,53 @@
 
 
 input_jsonl: 
-  # - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_40_60/evaluated_results_v2/detailed_results.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_40_60/evaluated_results_v2/detailed_results.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_60_80/evaluated_results_v2/detailed_results.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_80_100/evaluated_results_v2/detailed_results.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_40_60/evaluated_results_v2/detailed_results.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_60_80/evaluated_results_v2/detailed_results.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_80_100/evaluated_results_v2/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O0/splits/eval_40_60/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O0/splits/eval_60_80/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O0/splits/eval_80_100/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O2/splits/eval_40_60/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O2/splits/eval_60_80/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O2/splits/eval_80_100/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O0_reeval/evaluated_results/detailed_results.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_6.7b_n8_ghidra_O2_reeval/evaluated_results/detailed_results.jsonl
 
 output_jsonl:
-# - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_40_60/evaluated_results_v2/detailed_results_byte_asm_200_debug.jsonl
+  # - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_40_60/evaluated_results_v2/detailed_results_byte_asm_200_debug.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_40_60/evaluated_results_v2/detailed_results_byte_asm.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_60_80/evaluated_results_v2/detailed_results_byte_asm.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O0_reeval_80_100/evaluated_results_v2/detailed_results_byte_asm.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_40_60/evaluated_results_v2/detailed_results_byte_asm.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_60_80/evaluated_results_v2/detailed_results_byte_asm.jsonl
   - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io/reeval_results_caching_no_strip/inference_22b_n8_ghidra_O2_reeval_80_100/evaluated_results_v2/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O0/splits/eval_40_60/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O0/splits/eval_60_80/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O0/splits/eval_80_100/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O2/splits/eval_40_60/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O2/splits/eval_60_80/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_synth_rich_io_redo_failed/inference_22b_n8_ghidra_O2/splits/eval_80_100/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_22b_n8_ghidra_O0_reeval/evaluated_results/detailed_results_byte_asm.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/train_real_simple_io/inference_6.7b_n8_ghidra_O2_reeval/evaluated_results/detailed_results_byte_asm.jsonl
 
-data_type: 
+data_type:
+  - "synthetic"
+  - "synthetic" 
+  - "synthetic"
+  - "synthetic"
+  - "synthetic"
+  - "synthetic" 
   - "synthetic"
   - "synthetic" 
   - "synthetic"
   - "synthetic"
   - "synthetic"
   - "synthetic"
+  - "real"
+  - "real"
 # Optimization level for the input file
 
 ref_optimization_levels:
