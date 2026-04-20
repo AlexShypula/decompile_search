@@ -93,6 +93,62 @@ def _compile_one(args):
     return {'stem': stem, 'kind': kind, 'status': 'ok'}
 
 
+def _import_one(args):
+    """Copy + strip one binary from an existing source_bin_dir."""
+    (stem, kind, source_bin_dir, out_root, cwe_dir) = args
+    import shutil as _sh
+    import subprocess as sp
+    # Find the binary recursively in source_bin_dir.
+    src_path = None
+    for p in source_bin_dir.rglob(f'{stem}-{kind}'):
+        if p.is_file() and not p.name.endswith('-stripped'):
+            src_path = p
+            break
+    if src_path is None:
+        return {'stem': stem, 'kind': kind, 'status': 'not_found'}
+    dest_dir = out_root / cwe_dir / kind
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_bin = dest_dir / f'{stem}-{kind}'
+    dest_stripped = dest_dir / f'{stem}-{kind}-stripped'
+    _sh.copy2(src_path, dest_bin)
+    r = sp.run(['strip', str(dest_bin), '-o', str(dest_stripped)],
+               capture_output=True, text=True)
+    if r.returncode != 0:
+        return {'stem': stem, 'kind': kind, 'status': 'strip_failed',
+                'stderr': r.stderr[:400]}
+    return {'stem': stem, 'kind': kind, 'status': 'ok'}
+
+
+def stage_import(manifest_path: Path, source_bin_dir: Path,
+                 bin_dir: Path, jobs: int) -> dict:
+    """Copy+strip already-built binaries for our 208 stems from an
+    existing bin_dir (e.g. bin_O2) into our layout."""
+    manifest = json.loads(manifest_path.read_text())
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    work = []
+    for entry in manifest:
+        for kind in ('good', 'bad'):
+            work.append((entry['testcase'], kind, source_bin_dir,
+                         bin_dir, entry['cwe_dir']))
+    print(f'[import] copying+stripping {len(work)} binaries from {source_bin_dir}')
+    results = []
+    with ProcessPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(_import_one, w) for w in work]
+        for i, fut in enumerate(as_completed(futures), 1):
+            results.append(fut.result())
+            if i % 50 == 0:
+                print(f'  [import] {i}/{len(work)} done')
+    ok = sum(1 for r in results if r['status'] == 'ok')
+    not_found = [r for r in results if r['status'] == 'not_found']
+    print(f'[import] OK: {ok}/{len(work)}   Not found: {len(not_found)}')
+    if not_found:
+        print('  Sample missing:')
+        for r in not_found[:5]:
+            print(f'    {r["stem"]}/{r["kind"]}')
+    return {'total': len(work), 'ok': ok,
+            'not_found': len(not_found), 'missing': not_found[:20]}
+
+
 def stage_compile(manifest_path: Path, juliet_dir: Path,
                   bin_dir: Path, opt_level: str, jobs: int) -> dict:
     manifest = json.loads(manifest_path.read_text())
@@ -133,15 +189,50 @@ def stage_compile(manifest_path: Path, juliet_dir: Path,
 
 # ── 2. Generate batch_pipeline YAML config ───────────────────────────────────
 
-def stage_generate_config(template_config: Path, bin_dir: Path,
-                          output_dir: Path, config_out: Path) -> None:
+def stage_generate_config(
+    template_config: Path, bin_dir: Path, output_dir: Path,
+    config_out: Path, opt_level: str,
+    inference_devices: Optional[str] = None,
+    verifier_devices: Optional[str] = None,
+    tensor_parallel_size: Optional[int] = None,
+    decompile_column: Optional[str] = None,
+    compiler_flags: Optional[str] = None,
+) -> None:
     import yaml  # only needed here
+
+    # Emit strings containing control chars (e.g. "\n\n\n") with
+    # double-quoted escapes instead of YAML's multi-line literal block,
+    # which is ambiguous to humans even though PyYAML parses it back
+    # correctly.  Plain strings/ints/bools use default representers.
+    class _Dumper(yaml.SafeDumper):
+        pass
+
+    def _str_repr(dumper, data):
+        if any(ord(c) < 0x20 for c in data):
+            return dumper.represent_scalar('tag:yaml.org,2002:str', data, style='"')
+        return dumper.represent_scalar('tag:yaml.org,2002:str', data)
+
+    _Dumper.add_representer(str, _str_repr)
+
     raw = yaml.safe_load(template_config.read_text())
     raw['bin_dir'] = str(bin_dir)
     raw['output_dir'] = str(output_dir)
-    # Stages list retained as-is; skipping is done at CLI level below.
+    raw['opt_level'] = opt_level
+    if inference_devices is not None:
+        raw['inference_devices'] = inference_devices
+    if verifier_devices is not None:
+        raw['verifier_devices'] = verifier_devices
+    if tensor_parallel_size is not None:
+        raw['tensor_parallel_size'] = tensor_parallel_size
+    if decompile_column is not None:
+        raw['decompile_column'] = decompile_column
+    if compiler_flags is not None:
+        raw['compiler_flags'] = compiler_flags
     config_out.parent.mkdir(parents=True, exist_ok=True)
-    config_out.write_text(yaml.safe_dump(raw, sort_keys=False))
+    config_out.write_text(
+        yaml.dump(raw, Dumper=_Dumper, sort_keys=False,
+                  width=10_000, allow_unicode=True)
+    )
     print(f'[config] wrote {config_out}')
 
 
@@ -338,6 +429,26 @@ def main():
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
     ap.add_argument('--template-config', type=Path,
                     default=Path('configs/decaf_batch_juliet_subset2.yaml'))
+    ap.add_argument('--import-from', type=Path, default=None,
+                    help='Copy+strip binaries from this existing dir '
+                         '(e.g. bin_O2) instead of compiling from source. '
+                         'Looks up <stem>-{good,bad} recursively and emits '
+                         'stripped copies under our bin_subset_<name>/ layout.')
+    ap.add_argument('--inference-devices', default=None,
+                    help='Comma-separated CUDA device IDs for inference '
+                         '(overrides template). e.g. "0,1,2,3"')
+    ap.add_argument('--verifier-devices', default=None,
+                    help='Comma-separated CUDA device IDs for verifier '
+                         '(overrides template).')
+    ap.add_argument('--tensor-parallel-size', type=int, default=None,
+                    help='Tensor-parallel size (overrides template). '
+                         'Should match len(inference-devices).')
+    ap.add_argument('--decompile-column', default=None,
+                    help='Override decompile_column in config, e.g. '
+                         '"strip_decompile_-O2" for O2 binaries.')
+    ap.add_argument('--compiler-flags', default=None,
+                    help='Override compiler_flags in config, e.g. '
+                         '"-O2 -fno-inline -fno-builtin -lm".')
 
     ap.add_argument('--skip-compile', action='store_true')
     ap.add_argument('--skip-generate-config', action='store_true')
@@ -376,12 +487,24 @@ def main():
     print()
 
     if not args.skip_compile:
-        stage_compile(manifest, juliet_dir, bin_dir, args.opt_level, args.jobs)
+        if args.import_from:
+            stage_import(manifest, args.import_from.resolve(), bin_dir, args.jobs)
+        else:
+            stage_compile(manifest, juliet_dir, bin_dir,
+                          args.opt_level, args.jobs)
     else:
         print('[compile] skipped')
 
     if not args.skip_generate_config:
-        stage_generate_config(args.template_config, bin_dir, batch_out, config_path)
+        stage_generate_config(
+            args.template_config, bin_dir, batch_out, config_path,
+            opt_level=args.opt_level,
+            inference_devices=args.inference_devices,
+            verifier_devices=args.verifier_devices,
+            tensor_parallel_size=args.tensor_parallel_size,
+            decompile_column=args.decompile_column,
+            compiler_flags=args.compiler_flags,
+        )
     else:
         print('[config] skipped')
 
