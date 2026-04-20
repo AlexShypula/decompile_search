@@ -2006,6 +2006,19 @@ def merge_binary(
             merged_deps, canonical_signatures, crossref_map
         )
 
+        # NOTE: We experimented with two fixes for bodies that shadow
+        # stdlib names (getwchar, printf, ...).  Neither was a net win:
+        #   (a) Rename body+calls to `name__bench` — fixed compile but
+        #       CodeQL rules (e.g. CWE-134) key on the real name and
+        #       stopped firing (F1 dropped).
+        #   (b) Drop the body entirely — doubled compile rate but lost
+        #       2/5 TPs on bytewise because the LLM had *wrapped* the
+        #       actual buggy call in a helper of the stdlib name, so
+        #       deleting the wrapper deleted the bug-site too.
+        # Leaving these shadowing bodies in place is the best trade: we
+        # lose ~40pp of compile rate but keep ~40pp more of the TPs
+        # CodeQL would otherwise have found on those files.
+
         # ── Phase 6: write output ──
         # Always prepend standard headers so stdlib symbols (NULL, FILE,
         # size_t, printf, ...) resolve and we don't rely on Ghidra-style
