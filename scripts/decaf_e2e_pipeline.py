@@ -1299,8 +1299,11 @@ def _get_callee_mapping_via_llm(
 
     from dotenv import dotenv_values
     env = dotenv_values(Path(__file__).resolve().parent.parent / ".dotenv")
-    api_key = env.get("OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY")
-    api_org = env.get("OPENAI_API_ORG") or os.environ.get("OPENAI_API_ORG")
+    # Prefer PERSONAL_API_KEY/ORG if present (fallback to OPENAI_API_KEY/ORG)
+    api_key = (env.get("PERSONAL_API_KEY") or os.environ.get("PERSONAL_API_KEY")
+               or env.get("OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY"))
+    api_org = (env.get("PERSONAL_API_ORG") or os.environ.get("PERSONAL_API_ORG")
+               or env.get("OPENAI_API_ORG") or os.environ.get("OPENAI_API_ORG"))
     if not api_key:
         logger.warning("No OPENAI_API_KEY found — skipping LLM callee mapping")
         return {}
@@ -1328,13 +1331,25 @@ Return ONLY a JSON object like:
 {{"FUN_00101209": "rewrite_name_or_STDLIB_OR_INLINED", "FUN_00101541": "help"}}
 """
 
+    import time as _time
+    max_retries, base_delay = 6, 2.0
+    for attempt in range(max_retries):
+        try:
+            response = client.chat.completions.create(
+                model="gpt-5.4-mini-2026-03-17",
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0,
+                max_completion_tokens=256,
+            )
+            break
+        except Exception as e:
+            if attempt == max_retries - 1:
+                logger.warning(f"LLM callee mapping failed for {current_fname} after {max_retries} attempts: {e}")
+                return {}
+            wait = base_delay * (2 ** attempt)
+            logger.debug(f"  OpenAI error ({e}), retrying in {wait:.1f}s (attempt {attempt+1}/{max_retries})")
+            _time.sleep(wait)
     try:
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0,
-            max_tokens=256,
-        )
         content = response.choices[0].message.content.strip()
         json_match = re.search(r'\{[^}]+\}', content, re.DOTALL)
         if not json_match:
@@ -1342,7 +1357,7 @@ Return ONLY a JSON object like:
             return {}
         raw_mapping = json.loads(json_match.group())
     except Exception as e:
-        logger.warning(f"LLM callee mapping failed for {current_fname}: {e}")
+        logger.warning(f"LLM callee mapping response parse failed for {current_fname}: {e}")
         return {}
 
     inverted: Dict[str, str] = {}
@@ -1360,6 +1375,31 @@ Return ONLY a JSON object like:
     return inverted
 
 
+def _extract_defined_function_names(source: str) -> set:
+    """Collect all function names *defined* (with a body) in ``source``.
+
+    Scans for lines that look like a function signature followed (possibly
+    after whitespace/newlines) by an opening brace, which is the reliable
+    C marker of a definition vs a forward declaration.
+    """
+    import re
+    names = set()
+    # Match: return-type + name + (params) + {   (body follows)
+    # Tolerates qualifiers and multi-line signatures.
+    for m in re.finditer(
+        r'(?:^|\n)\s*'
+        r'(?:static\s+|inline\s+|extern\s+|const\s+)*'
+        r'[A-Za-z_][\w\s\*]*?'
+        r'([A-Za-z_]\w*)'
+        r'\s*\([^{;]*?\)\s*\{',
+        source,
+    ):
+        name = m.group(1)
+        if name not in _NOISE_IDENTS:
+            names.add(name)
+    return names
+
+
 def _extract_function_signature(source: str) -> Optional[str]:
     """Extract the full function signature from a definition.
 
@@ -1369,8 +1409,12 @@ def _extract_function_signature(source: str) -> Optional[str]:
     import re
     # Match: optional qualifiers, return type, name, params — everything
     # up to the opening brace (handling multi-line signatures).
+    # Note: LLM outputs often begin with leading whitespace (e.g.
+    # " void print_string(...)\n{..."), so we allow optional leading
+    # whitespace after the start-of-line anchor.
     m = re.search(
-        r'^((?:static\s+|inline\s+|extern\s+|const\s+)*'  # qualifiers
+        r'^[ \t]*'                                         # leading ws
+        r'((?:static\s+|inline\s+|extern\s+|const\s+)*'    # qualifiers
         r'[A-Za-z_][\w\s\*]*?'                             # return type
         r'[A-Za-z_]\w*'                                    # function name
         r'\s*\([^)]*\))',                                   # params
@@ -1451,6 +1495,114 @@ _NOISE_IDENTS = frozenset({
     "inline", "volatile", "register", "__attribute__", "defined",
 })
 
+# Standard library / POSIX function names whose Ghidra-generated forward
+# declarations conflict with system headers (e.g. `int puts(char *)` vs
+# `int puts(const char *)`).  When we prepend real #include lines, these
+# system headers provide the canonical declarations, so we drop any
+# Ghidra-style forward decls.
+_STDLIB_FUNCS = frozenset({
+    # stdio
+    "printf", "fprintf", "sprintf", "snprintf", "vprintf", "vfprintf",
+    "vsprintf", "vsnprintf",
+    "scanf", "fscanf", "sscanf", "vscanf", "vfscanf", "vsscanf",
+    "puts", "fputs", "putc", "fputc", "putchar",
+    "gets", "fgets", "getc", "fgetc", "getchar",
+    "fopen", "fclose", "freopen", "fflush", "fread", "fwrite",
+    "fseek", "ftell", "rewind", "fsetpos", "fgetpos",
+    "feof", "ferror", "clearerr", "perror", "remove", "rename", "tmpfile",
+    "tmpnam", "setbuf", "setvbuf", "ungetc",
+    "__isoc99_fread", "__isoc99_fscanf", "__isoc99_scanf", "__isoc99_sscanf",
+    "__isoc99_fwscanf", "__isoc99_swscanf", "__isoc99_wscanf",
+    # wchar
+    "wprintf", "fwprintf", "swprintf", "vwprintf", "vfwprintf", "vswprintf",
+    "wscanf", "fwscanf", "swscanf",
+    "putwc", "fputwc", "putwchar", "fputws",
+    "getwc", "fgetwc", "getwchar", "fgetws", "ungetwc",
+    "wcslen", "wcscpy", "wcsncpy", "wcscat", "wcsncat", "wcscmp", "wcsncmp",
+    "wcschr", "wcsrchr", "wcsstr", "wcstol", "wcstoul", "wcstod",
+    "mbstowcs", "wcstombs", "mbtowc", "wctomb", "btowc", "wctob",
+    "iswalpha", "iswdigit", "iswspace", "iswalnum", "towlower", "towupper",
+    # stdlib
+    "malloc", "calloc", "realloc", "free", "abort", "exit", "atexit",
+    "atoi", "atol", "atoll", "atof", "strtol", "strtoul", "strtod",
+    "strtoll", "strtoull", "strtof", "strtold",
+    "rand", "srand", "qsort", "bsearch", "getenv", "setenv", "system",
+    # string
+    "strlen", "strcpy", "strncpy", "strcat", "strncat", "strcmp", "strncmp",
+    "strchr", "strrchr", "strstr", "strtok", "strspn", "strcspn", "strpbrk",
+    "strdup", "strndup", "strerror",
+    "memcpy", "memmove", "memset", "memcmp", "memchr",
+    # ctype
+    "isalpha", "isdigit", "isspace", "isalnum", "isupper", "islower",
+    "ispunct", "isprint", "isxdigit", "tolower", "toupper",
+    # time
+    "time", "clock", "difftime", "mktime", "localtime", "gmtime",
+    "asctime", "ctime", "strftime",
+    # math (non-builtin versions)
+    "sqrt", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan",
+    "asin", "acos", "atan", "atan2", "ceil", "floor", "fabs", "fmod",
+    # POSIX / unistd
+    "read", "write", "open", "close", "lseek", "access", "unlink",
+    "chdir", "getcwd", "fork", "execv", "execl", "execvp", "execlp",
+    "waitpid", "wait", "pipe", "dup", "dup2", "getpid", "getppid",
+    "sleep", "usleep", "alarm", "kill", "signal",
+    # sockets
+    "socket", "bind", "listen", "accept", "connect", "send", "recv",
+    "sendto", "recvfrom", "setsockopt", "getsockopt", "inet_addr",
+    "inet_ntoa", "htons", "ntohs", "htonl", "ntohl",
+    # pthread
+    "pthread_create", "pthread_join", "pthread_detach", "pthread_exit",
+    "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock",
+    "pthread_mutex_destroy",
+    # alloca
+    "alloca",
+})
+
+# System-provided typedefs that will conflict if Ghidra re-typedefs them.
+# After we include <stdbool.h>, <wchar.h>, <stddef.h> etc., these are
+# already defined and any re-typedef triggers a compile error.
+_SYSTEM_TYPEDEFS = frozenset({
+    "bool", "wchar_t", "size_t", "ssize_t", "ptrdiff_t",
+    "int8_t", "int16_t", "int32_t", "int64_t",
+    "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+    "intptr_t", "uintptr_t",
+    "FILE", "fpos_t", "time_t", "clock_t", "div_t", "ldiv_t", "lldiv_t",
+    "va_list", "mbstate_t", "wint_t",
+    "__time_t",
+    # pthread types — defined in <pthread.h>
+    "pthread_mutex_t", "pthread_t", "pthread_cond_t", "pthread_attr_t",
+    "pthread_mutexattr_t", "pthread_condattr_t", "pthread_rwlock_t",
+    "pthread_rwlockattr_t", "pthread_key_t", "pthread_once_t",
+    # sockets
+    "socklen_t", "in_addr_t", "in_port_t", "sa_family_t",
+})
+
+# Stdio/errno globals that Ghidra sometimes re-declares with opaque
+# types.  `stdin`, `stdout`, `stderr` are already declared by <stdio.h>,
+# and any Ghidra redeclaration like `undefined8 stdin;` causes a
+# "conflicting types" error.
+_STDLIB_GLOBALS = frozenset({
+    "stdin", "stdout", "stderr", "errno",
+    "optarg", "optind", "opterr", "optopt",
+    "environ", "__environ",
+    "sys_errlist", "sys_nerr",
+})
+
+# Standard headers prepended to every merged output so stdlib functions
+# and types are always declared correctly.
+_MERGE_STD_INCLUDES = """#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <time.h>
+#include <ctype.h>
+#include <math.h>
+#include <unistd.h>
+"""
+
 
 def _extract_declared_ident(line: str) -> Optional[str]:
     """Best-effort extraction of the primary identifier from a declaration.
@@ -1484,13 +1636,96 @@ def _extract_declared_ident(line: str) -> Optional[str]:
     return None
 
 
-def _deduplicate_deps(dep_blocks: List[str]) -> str:
+# Ghidra-only opaque type names that reliably identify a line as a
+# Ghidra-generated forward declaration.  If a forward decl mentions any
+# of these, it cannot possibly match a system header's signature (which
+# uses concrete C types), so dropping it is always safe — the system
+# header or the function's own body provides the canonical declaration.
+_GHIDRA_OPAQUE_TYPES = frozenset({
+    "undefined", "undefined1", "undefined2", "undefined3", "undefined4",
+    "undefined5", "undefined6", "undefined7", "undefined8",
+    "byte", "word", "dword", "qword", "dwfenc",
+    "uint", "ushort", "ulong",
+    "unkbyte9", "unkbyte10", "unkbyte11", "unkbyte12", "unkbyte13",
+    "unkbyte14", "unkbyte15", "unkbyte16",
+    "code",
+})
+
+_OPAQUE_TOKEN_RE = _re.compile(r'\b(' + '|'.join(_GHIDRA_OPAQUE_TYPES) + r')\b')
+
+
+def _has_ghidra_opaque_type(line: str) -> bool:
+    """True if ``line`` references a Ghidra-only opaque type name."""
+    return bool(_OPAQUE_TOKEN_RE.search(line))
+
+
+def _filter_stale_forward_decls(deps_text: str, skip_functions: set) -> str:
+    """Drop forward declarations that would conflict with the final TU.
+
+    Removes a forward decl line when any of:
+      - its identifier is a function defined in this TU (body wins)
+      - its identifier is a libc / POSIX function (system headers win)
+      - it references a Ghidra opaque type (``undefined8`` etc.) and is
+        therefore guaranteed to clash with real declarations
+
+    Intended to run *after* callee renaming so ``skip_functions`` uses
+    canonical names.
+    """
+    new_lines: List[str] = []
+    for line in deps_text.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            new_lines.append(line)
+            continue
+
+        is_decl = stripped.rstrip().endswith(";")
+        ident = _extract_declared_ident(stripped)
+
+        if is_decl and ident and \
+                (ident in skip_functions or ident in _STDLIB_FUNCS):
+            continue
+        # Drop any decl that mentions Ghidra opaque types — it cannot
+        # match any real signature from a system header or LLM body.
+        # Skip typedefs of the opaque names themselves (we need those
+        # upstream typedefs so the rest of the deps/functions parse).
+        if is_decl and not stripped.startswith("typedef") \
+                and _has_ghidra_opaque_type(stripped):
+            continue
+        new_lines.append(line)
+    return "\n".join(new_lines)
+
+
+def _is_system_typedef_line(line: str) -> bool:
+    """True if this line looks like a typedef for a system-provided type."""
+    stripped = line.strip()
+    if not stripped.startswith("typedef"):
+        return False
+    # The declared name is the last identifier before ; (or before [ for arrays)
+    m = _re.search(r'([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*;?\s*$', stripped)
+    return bool(m and m.group(1) in _SYSTEM_TYPEDEFS)
+
+
+def _deduplicate_deps(
+    dep_blocks: List[str],
+    skip_functions: Optional[set] = None,
+) -> str:
     """Merge multiple dep blocks, deduplicating by declared identifier.
 
     When two blocks declare the same identifier (e.g. ``strstr``), the
     version WITHOUT ``/*<<< orphan*/`` markers wins.  Synth_deps (Ghidra
     header, appended second) therefore naturally overrides LLM orphan deps.
+
+    Forward decls are dropped when the identifier is:
+      - a standard-library function (``puts``, ``printf``, ...) — real
+        headers prepended later provide canonical declarations
+      - a function defined in the same TU (``skip_functions``) — the
+        body's signature wins implicitly; a stale Ghidra forward decl
+        with opaque types (``undefined8``) would cause a conflict
+    Also drops broken ``__attribute__((...);`` lines and typedef
+    re-definitions of system types.
     """
+    skip_functions = skip_functions or set()
+
     seen_includes: set = set()
     result_includes: List[str] = []
 
@@ -1514,6 +1749,15 @@ def _deduplicate_deps(dep_blocks: List[str]) -> str:
             if stripped.startswith("# ") or stripped.startswith("/*"):
                 continue
 
+            # Drop broken Ghidra __attribute__ fragments like
+            # `__attribute__ ((noinline);` (missing closing paren).
+            if stripped.startswith("__attribute__"):
+                continue
+
+            # Drop re-typedefs of system-provided types.
+            if _is_system_typedef_line(stripped):
+                continue
+
             # Skip lines with Ghidra symbol names containing characters
             # that are invalid in C (e.g. PTR_s_/g"_config.h_>_tmpconf).
             # An unmatched " breaks the entire file.
@@ -1529,6 +1773,21 @@ def _deduplicate_deps(dep_blocks: List[str]) -> str:
             has_orphan = _ORPHAN_MARKER in stripped
 
             if ident:
+                # Drop Ghidra forward decls for stdlib functions — system
+                # headers already declare these with the correct signatures.
+                if ident in _STDLIB_FUNCS:
+                    continue
+                # Drop Ghidra redeclarations of stdlib globals (stdin,
+                # stdout, errno, ...) — <stdio.h>/<errno.h> declare them.
+                if ident in _STDLIB_GLOBALS:
+                    continue
+                # Drop forward decls for functions defined in this TU — the
+                # body provides an implicit declaration; the Ghidra forward
+                # decl likely uses opaque types (undefined8, uint) that
+                # conflict with the neural/LLM body's real C types.
+                if ident in skip_functions:
+                    continue
+
                 prev = decl_map.get(ident)
                 if prev is None:
                     decl_map[ident] = (line, has_orphan)
@@ -1559,54 +1818,46 @@ def _deduplicate_deps(dep_blocks: List[str]) -> str:
     return "\n\n".join(parts)
 
 
-def stage_merge(cfg) -> str:
-    """Stage 5: Merge top-ranked decompiled functions into .c files.
+def merge_binary(
+    rows: List[Dict[str, Any]],
+    ghidra_c_path: Path,
+    ghidra_h_path: Optional[Path],
+    strategy_output_paths: Dict[str, Path],
+) -> List[str]:
+    """Merge reranked rows into .c files, one per ranking strategy.
 
-    For each ranking strategy, produces a single .c file containing:
-    - The best LLM-decompiled version of each function (keeping LLM names)
-    - Any remaining FUN_ functions from the Ghidra output that weren't decompiled
-    - Cross-references unified: every reference uses the canonical LLM name
-    - Forward declarations updated to match new signatures
-    - Deduplicated deps/includes
+    Args:
+        rows: Reranked rows for a single binary (all must share the same binary).
+        ghidra_c_path: Ghidra-exported .c file for that binary.
+        ghidra_h_path: Ghidra-exported .h file (may be None or missing).
+        strategy_output_paths: Maps strategy_short (e.g. "logprob") to the
+            desired output .c path.  Only strategies present in this dict AND
+            present in the rows are written.
+
+    Returns:
+        List of paths that were actually written.
     """
-    import re
     from src.utils.prompt import split_header_source_pair
-    from src.utils.decomp_mapping import decomp_fun_regex
     from src.utils import byte_dist
 
-    output_dir = Path(cfg.output_dir)
-    reranked_path = output_dir / "reranked_results.jsonl"
-    ghidra_dir = output_dir / "ghidra_output"
-    base_name = cfg.base_name or Path(cfg.binary_path).stem
-
-    with open(reranked_path) as f:
-        rows = [json.loads(l) for l in f]
-    logger.info(f"Loaded {len(rows)} functions from {reranked_path}")
-
-    ghidra_c_path = ghidra_dir / f"{base_name}.c"
     with open(ghidra_c_path) as f:
         ghidra_full_source = f.read()
     ghidra_blocks = _parse_ghidra_function_blocks(ghidra_full_source)
-    logger.info(f"Parsed {len(ghidra_blocks)} function blocks from Ghidra .c")
+    logger.info(f"Parsed {len(ghidra_blocks)} function blocks from {ghidra_c_path.name}")
 
-    ghidra_h_path = ghidra_dir / f"{base_name}.h"
-    ghidra_header = ""
-    if ghidra_h_path.exists():
-        with open(ghidra_h_path) as f:
-            ghidra_header = f.read()
+    strategies = [
+        s for s in ["ranking_logprob", "ranking_byte_dist", "ranking_vanilla"]
+        if any(s in r for r in rows)
+    ]
 
-    decompiled_fnames = {r["fname"] for r in rows}
-    all_fun_names = set(decomp_fun_regex(ghidra_full_source))
-
-    strategies = []
-    for s in ["ranking_logprob", "ranking_byte_dist", "ranking_vanilla"]:
-        if any(s in r for r in rows):
-            strategies.append(s)
-
-    output_paths = []
+    output_paths_written: List[str] = []
 
     for strategy in strategies:
         strategy_short = strategy.replace("ranking_", "")
+        out_path = strategy_output_paths.get(strategy_short)
+        if out_path is None:
+            continue
+
         logger.info(f"\n--- Merging for strategy: {strategy_short} ---")
 
         best_per_func: Dict[str, Dict[str, Any]] = {}
@@ -1732,14 +1983,34 @@ def stage_merge(cfg) -> str:
                 )
 
         # ── Phase 5: deduplicate deps, rewrite names, fix forward decls ──
-        merged_deps = _deduplicate_deps(all_dep_blocks)
+        # Collect every function that has a body in this TU.  Their forward
+        # decls in the Ghidra-generated deps block use opaque types
+        # (undefined8, uint, ...) that conflict with the body's real C
+        # types — drop those forward decls entirely.
+        defined_fn_names: set = set()
+        for fn_src in merged_functions:
+            defined_fn_names |= _extract_defined_function_names(fn_src)
+
+        merged_deps = _deduplicate_deps(
+            all_dep_blocks, skip_functions=defined_fn_names
+        )
         merged_deps = _apply_callee_mapping(merged_deps, crossref_map)
+        # After callee renaming FUN_xxx → canonical, filter again: a
+        # Ghidra forward decl `void FUN_xxx(char *param_1);` will have
+        # just been renamed to `void print_string(char *param_1);` and
+        # still conflicts with the LLM body's real signature.
+        merged_deps = _filter_stale_forward_decls(
+            merged_deps, skip_functions=defined_fn_names
+        )
         merged_deps = _replace_forward_decls(
             merged_deps, canonical_signatures, crossref_map
         )
 
         # ── Phase 6: write output ──
-        out_lines = []
+        # Always prepend standard headers so stdlib symbols (NULL, FILE,
+        # size_t, printf, ...) resolve and we don't rely on Ghidra-style
+        # typedef shims that would conflict.
+        out_lines = [_MERGE_STD_INCLUDES, ""]
         if merged_deps:
             out_lines.append("/* === Merged Dependencies === */\n")
             out_lines.append(merged_deps)
@@ -1748,13 +2019,45 @@ def stage_merge(cfg) -> str:
         out_lines.append("\n\n\n".join(merged_functions))
         out_lines.append("\n")
 
-        out_path = output_dir / f"merged_{strategy_short}.c"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         with open(out_path, "w") as f:
             f.write("\n".join(out_lines))
-        output_paths.append(str(out_path))
+        output_paths_written.append(str(out_path))
         logger.info(f"  Wrote {out_path} ({len(merged_functions)} functions)")
 
-    return ", ".join(output_paths)
+    return output_paths_written
+
+
+def stage_merge(cfg) -> str:
+    """Stage 5: Merge top-ranked decompiled functions into .c files.
+
+    For each ranking strategy, produces a single .c file containing:
+    - The best LLM-decompiled version of each function (keeping LLM names)
+    - Any remaining FUN_ functions from the Ghidra output that weren't decompiled
+    - Cross-references unified: every reference uses the canonical LLM name
+    - Forward declarations updated to match new signatures
+    - Deduplicated deps/includes
+    """
+    output_dir = Path(cfg.output_dir)
+    reranked_path = output_dir / "reranked_results.jsonl"
+    ghidra_dir = output_dir / "ghidra_output"
+    base_name = cfg.base_name or Path(cfg.binary_path).stem
+
+    with open(reranked_path) as f:
+        rows = [json.loads(l) for l in f if l.strip()]
+    logger.info(f"Loaded {len(rows)} functions from {reranked_path}")
+
+    ghidra_c_path = ghidra_dir / f"{base_name}.c"
+    ghidra_h_path = ghidra_dir / f"{base_name}.h"
+
+    strategy_output_paths = {
+        "logprob": output_dir / "merged_logprob.c",
+        "byte_dist": output_dir / "merged_byte_dist.c",
+        "vanilla": output_dir / "merged_vanilla.c",
+    }
+
+    written = merge_binary(rows, ghidra_c_path, ghidra_h_path, strategy_output_paths)
+    return ", ".join(written)
 
 
 # ── Config ──────────────────────────────────────────────────────────────────
