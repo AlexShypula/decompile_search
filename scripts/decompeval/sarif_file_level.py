@@ -6,10 +6,15 @@ Uses the manifest as source-of-truth for expected (testcase, kind) pairs so
 conditions with different coverage are evaluated against the same target set.
 
 Per-pair outcomes:
-    flagged      : compiled + matching-CWE rule fired
-    unflagged    : compiled + no matching-CWE rule fired
-    build_failed : present on disk but failed to compile
-    missing      : populator didn't produce the file
+    flagged      : matching-CWE rule fired (counted as TP/FP regardless of
+                   compile status — CodeQL extracts partial facts even from
+                   TUs that don't fully compile, and a fired rule is a real
+                   detection).
+    unflagged    : compiled + no matching-CWE rule fired (TN/FN).
+    build_failed : present on disk but failed to compile AND not flagged
+                   (rule never fired, could be because extraction was too
+                   partial — excluded from TP/FP/FN/TN).
+    missing      : populator didn't produce the file.
 
 CWE-fairness gate: SARIF results only count toward TP/FP if the firing rule's
 CWE tags include the file's directory CWE.
@@ -128,8 +133,10 @@ def main():
         if cwe not in enabled_cwes:
             return None
         if key not in present:   return 'missing'
-        if key in build_failed:  return 'build_failed'
+        # flagged wins over build_failed: if CodeQL fired a rule on the
+        # file (even partial extraction), treat it as a real detection.
         if key in flagged:       return 'flagged'
+        if key in build_failed:  return 'build_failed'
         return 'unflagged'
 
     total_expected = 0
@@ -151,10 +158,20 @@ def main():
     bf_bad, bf_good = s('bf_bad'), s('bf_good')
     mi_bad, mi_good = s('mi_bad'), s('mi_good')
 
-    denom_c       = tp + fp + fn + tn
-    present_count = denom_c + bf_bad + bf_good
-    compile_rate  = denom_c / present_count if present_count else 0.0
+    # Compile rate: fraction of present files that actually compiled.
+    # A file that was flagged despite build failure still counts as a
+    # build failure here — CodeQL got partial facts but gcc didn't emit
+    # a clean object.
+    def s_flagged_failed(kind):
+        return sum(1 for (t, k) in (flagged & build_failed) if k == kind)
+    flagged_failed_bad  = s_flagged_failed('bad')
+    flagged_failed_good = s_flagged_failed('good')
+
+    present_count = tp + fp + fn + tn + bf_bad + bf_good
+    compiled_only = present_count - (bf_bad + bf_good + flagged_failed_bad + flagged_failed_good)
+    compile_rate  = compiled_only / present_count if present_count else 0.0
     coverage      = present_count / total_expected if total_expected else 0.0
+    denom_c       = tp + fp + fn + tn  # files where CodeQL produced any verdict
     acc_c         = (tp + tn) / denom_c if denom_c else 0.0
     acc_a         = (tp + tn) / total_expected if total_expected else 0.0
     prec          = tp / (tp + fp) if (tp + fp) else 0.0
@@ -170,7 +187,9 @@ def main():
     print(f'  Evaluatable CWEs        : {len(set(counts) & enabled_cwes)}')
     print(f'  Expected files          : {total_expected}')
     print(f'  Present on disk         : {present_count}')
-    print(f'  Compiled successfully   : {denom_c}')
+    print(f'  Compiled successfully   : {compiled_only}')
+    print(f'  Flagged despite no compile (partial extraction): '
+          f'bad={flagged_failed_bad} good={flagged_failed_good}')
     print()
     print(f'  Coverage      : {coverage:.3f}')
     print(f'  Compile rate  : {compile_rate:.3f}')
