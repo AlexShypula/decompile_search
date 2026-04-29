@@ -15,8 +15,10 @@ from tqdm import tqdm
 import yaml
 from transformers import AutoTokenizer
 
+
 from src.utils.prompt import asm_diff_prompt
 from vllm import LLM
+
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
@@ -37,19 +39,25 @@ class SearchConfig:
     diversity_alpha: float = 1.0
     double_sided_verification: bool = False
     limit: Optional[int] = None
-    ref_asm_column: str = "reference_func_asm"
-    gen_asm_field: str = "decompiled_object_disassembly"
+    ref_asm_column: str = None
+    ref_asm_field: str = "reference_func_asm" # or stripped_ref_disassembly
+    use_ref_from_results: bool = True
+    gen_asm_field: str = "decompiled_object_disassembly" # or stripped_decompiled_object_disassembly
     dist_field: str = "asm_dist"
+    exact_match_field: str = None  # If None, will use reloc_exact_match
+    stripped_exact_match_field: str = None  # If None, will use reloc_exact_match_stripped
     generations_column: str = "generations"
+    logprob_lp_alpha: float = 0.6
+    resummarize_results: bool = False
     
-
+    
     def __post_init__(self) -> None:
         if self.asm_prompt_format not in {"basic_asm_diff", "basic_asm_no_diff"}:
             raise ValueError(
                 f"Invalid asm_prompt_format '{self.asm_prompt_format}'. "
                 "Expected 'basic_asm_diff' or 'basic_asm_no_diff'."
             )
-        if self.verification_strategy not in {"vanilla", "heuristic_pairwise", "asm_dist"}:
+        if self.verification_strategy not in {"vanilla", "heuristic_pairwise", "asm_dist", "logprob_lp"}:
             raise ValueError(
                 f"Invalid verification_strategy '{self.verification_strategy}'. "
                 "Expected 'vanilla' or 'heuristic_pairwise' or 'asm_dist'."
@@ -61,60 +69,6 @@ class SearchConfig:
         if not self.output_dir:
             raise ValueError("output_dir must be provided and non-empty.")
     
-## reminder of the structure of the results column: a dict where each key is the index (str) and the value is the dict of results
-# {'0': {'error_type': 'success',
-#   'compilation_failed': False,
-#   'run_failed': False,
-#   'io_correct': True,
-#   'io_percentage': 100.0,
-#   'asm_dist': 0.0,
-#   'c_dist': 0.256410256410256,
-#   'reference_func_asm': '\n/tmp/decompile_a598p9yu/executable:     file format elf64-x86-64\n\n\nDisassembly of section .text:\n\n000000000001ee1d <alter>:\n   1ee1d:\tf3 0f 1e fa          \tendbr64 \n   1ee21:\t55                   \tpush   %rbp\n   1ee22:\t48 89 e5             \tmov    %rsp,%rbp\n   1ee25:\t48 89 7d f8          \tmov    %rdi,-0x8(%rbp)\n   1ee29:\t48 8b 45 f8          \tmov    -0x8(%rbp),%rax\n   1ee2d:\t48 83 c0 02          \tadd    $0x2,%rax\n   1ee31:\tc6 00 72             \tmovb   $0x72,(%rax)\n   1ee34:\t90                   \tnop\n   1ee35:\t5d                   \tpop    %rbp\n   1ee36:\tc3                   \tret    \n',
-#   'generated_func_asm': '\n/tmp/decompile_4jhulrf1/executable:     file format elf64-x86-64\n\n\nDisassembly of section .text:\n\n000000000001ee1d <alter>:\n   1ee1d:\tf3 0f 1e fa          \tendbr64 \n   1ee21:\t55                   \tpush   %rbp\n   1ee22:\t48 89 e5             \tmov    %rsp,%rbp\n   1ee25:\t48 89 7d f8          \tmov    %rdi,-0x8(%rbp)\n   1ee29:\t48 8b 45 f8          \tmov    -0x8(%rbp),%rax\n   1ee2d:\t48 83 c0 02          \tadd    $0x2,%rax\n   1ee31:\tc6 00 72             \tmovb   $0x72,(%rax)\n   1ee34:\t90                   \tnop\n   1ee35:\t5d                   \tpop    %rbp\n   1ee36:\tc3                   \tret    \n',
-#   'reference_func': "void alter(char *a)\n{\n *(a+2) = 'r';\n}",
-#   'generated_func': " void alter(char s[]) {\n    s[2] = 'r';\n}",
-#   'compilation_errors': None,
-#   'runtime_errors': None},
-
-
-# def make_basic_verifier_prediction(generation, result, verifier_pipe, cfg: SearchConfig):
-    
-#     reference_asm = result["reference_func_asm"]
-#     generated_asm = result["generated_func_asm"]
-    
-#     if cfg.verifier_type == "classifier": 
-#         raise NotImplementedError("Classifier verifier not implemented")
-#     elif cfg.verifier_type == "regression":
-#         verifier_score = get_basic_verifier_score(reference_asm, generated_asm, verifier_pipe)
-#         return verifier_score
-#     else:
-#         raise ValueError(f"Invalid verifier type: {cfg.verifier_type}")
-    
-    
-    
-    
-# def get_basic_verifier_row_predictions(generations, results, verifier_pipe, cfg: SearchConfig):
-#     predictions = []
-#     for generation, result in zip(generations, results):
-#         prediction = make_basic_verifier_prediction(generation, result, verifier_pipe, cfg)
-#         predictions.append(prediction)
-#     return predictions
-
-
-# def load_llm(cfg: SearchConfig):
-#     path = cfg.verifier_model_path
-#     tokenizer_path = cfg.verifier_tokenizer_path
-#     if cfg.verifier_type == "classifier": 
-#         llm = LLM(model=path, 
-#                   tokenizer=tokenizer_path, 
-#                   task="classify", 
-#                   enforce_eager=True, 
-#                   tensor_parallel_size=len(cfg.verifier_devices))
-#         return llm
-#     elif cfg.verifier_type == "regression":
-#         raise NotImplementedError("Regression verifier not implemented")
-#     else:
-#         raise ValueError(f"Invalid verifier type: {cfg.verifier_type}")
     
 class ClassifierVerifier:
     def __init__(self, cfg: SearchConfig):
@@ -133,12 +87,11 @@ class ClassifierVerifier:
         atexit.register(self._devnull.close)
         self.llm = LLM(model=self.model_path, 
                        tokenizer=self.tokenizer_path, 
-                       task="classify", 
                        enforce_eager=True, 
                        tensor_parallel_size=len(self.devices))
         
-    def make_prompt(self, reference_asm, generated_asm, split=None):
-        
+    def make_prompt(self, reference_asm, generated_asm, split):
+        assert split in {"synthetic", "real"}, f"Invalid split '{split}'. Expected 'synthetic' or 'real'."
         prompt = asm_diff_prompt(reference_asm, generated_asm, use_diff=self.asm_prompt_format == "basic_asm_diff", split=split)
         return self._truncate_prompt(prompt)
 
@@ -165,31 +118,31 @@ class ClassifierVerifier:
         with contextlib.redirect_stdout(self._devnull), contextlib.redirect_stderr(self._devnull):
             yield
             
-    def predict_individual(self, reference_asm, generated_asm):
-        prompt = self.make_prompt(reference_asm, generated_asm)
+    def predict_individual(self, reference_asm, generated_asm, split):
+        prompt = self.make_prompt(reference_asm, generated_asm, split)
         with self._suppress_vllm_output():
             output = self.llm.classify(prompt)
         probs = output.outputs.probs
         positive_prob = probs[1]
         return positive_prob
     
-    def predict_batch(self, reference_asm_list, generated_asm_list):
-        prompts = [self.make_prompt(reference_asm, generated_asm) for reference_asm, generated_asm in zip(reference_asm_list, generated_asm_list)]
+    def predict_batch(self, reference_asm_list, generated_asm_list, split):
+        prompts = [self.make_prompt(reference_asm, generated_asm, split) for reference_asm, generated_asm in zip(reference_asm_list, generated_asm_list)]
         with self._suppress_vllm_output():
             outputs = self.llm.classify(prompts)
         positive_probs = [output.outputs.probs[1] for output in outputs]
         return positive_probs
     
-    def predict_pairwise_matrix(self, generated_asm_list, reverse=True): 
+    def predict_pairwise_matrix(self, generated_asm_list, split, reverse=True): 
         prompts = [] 
         for i in range(len(generated_asm_list)):
             for j in range(i+1, len(generated_asm_list)):
                 gen_i = generated_asm_list[i]
                 gen_j = generated_asm_list[j]
-                prompt = self.make_prompt(gen_i, gen_j)
+                prompt = self.make_prompt(gen_i, gen_j, split)
                 prompts.append((i, j, prompt))
                 if reverse:
-                    prompt = self.make_prompt(gen_j, gen_i)
+                    prompt = self.make_prompt(gen_j, gen_i, split)
                     prompts.append((j, i, prompt))
         
         _prompts = [prompt for _, _, prompt in prompts]
@@ -208,6 +161,11 @@ class ClassifierVerifier:
             mtx[i, i] = 1.0
         return mtx
     
+
+def logprob_lp_rerank(cumulative_logprob: float, token_length: int, alpha: float = 0.6):     
+    lp = np.power((5 + token_length), alpha) / np.power(6, alpha)
+    cumulative_logprob_lp = cumulative_logprob / lp 
+    return cumulative_logprob_lp
     
 def get_row_verification_scores(row, verifier: ClassifierVerifier, cfg: SearchConfig):
     results = row["results"]
@@ -217,7 +175,14 @@ def get_row_verification_scores(row, verifier: ClassifierVerifier, cfg: SearchCo
     ambiguous_results = {}
     final_results = {}
     equiv_asm = False
-    ref_asm = row[cfg.ref_asm_column]
+    if not cfg.use_ref_from_results:
+        ref_asm = row[cfg.ref_asm_column]
+    else:
+        if not results:
+            return {}
+        # Get first result - handle both string and int keys
+        first_key = list(results.keys())[0]
+        ref_asm = results[first_key][cfg.ref_asm_field]
     if ref_asm is None or ref_asm == "":
         raise ValueError(f"Reference assembly is None or empty for row {row['fname']} func def is {row['func_def']}")
     for index, generation in enumerate(generations):
@@ -270,7 +235,7 @@ def get_row_verification_scores(row, verifier: ClassifierVerifier, cfg: SearchCo
         raise ValueError(f"Reference assembly is None for row {row['fname']} func def is {row['func_def']}")
     if any(generated_asm is None for generated_asm in generated_asm_list):
         raise ValueError(f"Generated assembly is None for row {row['fname']} func def is {row['func_def']}")
-    probs = verifier.predict_batch(reference_asm_list, generated_asm_list)
+    probs = verifier.predict_batch(reference_asm_list, generated_asm_list, cfg.split)
 
     for (index, value), prob in zip(ambiguous_results.items(), probs):
         final_results[index] = {
@@ -286,14 +251,13 @@ def get_row_verification_scores(row, verifier: ClassifierVerifier, cfg: SearchCo
 
 def get_pariwise_scores(results_dict: dict, verifier: ClassifierVerifier, cfg: SearchConfig):
     generated_asm_list = [result["generated_asm"] for result in results_dict.values()]
-    mtx = verifier.predict_pairwise_matrix(generated_asm_list, reverse=cfg.double_sided_verification)
+    mtx = verifier.predict_pairwise_matrix(generated_asm_list, cfg.split, reverse=cfg.double_sided_verification)
     return mtx
 
 
 def first_n_results(results_dict: dict, n: int):
     keys = list(results_dict.keys())
     return {key: results_dict[key] for key in keys[:n]}
-
 
 
 def process_row_vanilla_verification(row, verifier: ClassifierVerifier, cfg: SearchConfig):
@@ -311,7 +275,7 @@ def process_row_vanilla_verification(row, verifier: ClassifierVerifier, cfg: Sea
             reverse=True,
         )
         if sorted_clear[0][1]["verification_score"] == 1.0:
-            return [sorted_clear[0][0]]
+            return [sorted_clear[0][0]], verification_scores
     
     # if no clear results, just return the top k results based on verification score
     sorted_results = sorted(
@@ -319,7 +283,7 @@ def process_row_vanilla_verification(row, verifier: ClassifierVerifier, cfg: Sea
         key=lambda item: item[1]["verification_score"],
         reverse=True,
     )
-    return [key for key, _ in sorted_results[: cfg.top_k]]
+    return [key for key, _ in sorted_results[: cfg.top_k]], verification_scores
 
 
 def process_row_heuristic_pairwise_verification(row, verifier: ClassifierVerifier, cfg: SearchConfig):
@@ -337,7 +301,7 @@ def process_row_heuristic_pairwise_verification(row, verifier: ClassifierVerifie
             reverse=True,
         )
         if sorted_clear[0][1]["verification_score"] == 1.0:
-            return [sorted_clear[0][0]]
+            return [sorted_clear[0][0]], verification_scores
 
     ambiguous_results = {
         index: result
@@ -350,7 +314,7 @@ def process_row_heuristic_pairwise_verification(row, verifier: ClassifierVerifie
             key=lambda item: item[1]["verification_score"],
             reverse=True,
         )
-        return [key for key, _ in sorted_results[: cfg.top_k]]
+        return [key for key, _ in sorted_results[: cfg.top_k]], verification_scores
 
     sorted_ambiguous_results = sorted(
         ambiguous_results.items(),
@@ -361,7 +325,7 @@ def process_row_heuristic_pairwise_verification(row, verifier: ClassifierVerifie
         return [sorted_ambiguous_results[0][0]]
     # then get pairwise scores 
     generated_asm_list = [result["generated_asm"] for _, result in sorted_ambiguous_results]
-    mtx = verifier.predict_pairwise_matrix(generated_asm_list, reverse=cfg.double_sided_verification)
+    mtx = verifier.predict_pairwise_matrix(generated_asm_list, cfg.split, reverse=cfg.double_sided_verification)
     # then do the heuristic selection
     k = min(cfg.top_k, len(sorted_ambiguous_results))  # or however you want to set k
     alpha = cfg.diversity_alpha 
@@ -405,8 +369,7 @@ def process_row_heuristic_pairwise_verification(row, verifier: ClassifierVerifie
         remaining_indices.remove(best_idx)
         selected.append(sorted_ambiguous_results[best_idx][0])  # append the original key
     
-    return selected
-
+    return selected, verification_scores
 
 
 def process_row_asm_dist_verification(row, verifier: ClassifierVerifier, cfg: SearchConfig):
@@ -417,24 +380,78 @@ def process_row_asm_dist_verification(row, verifier: ClassifierVerifier, cfg: Se
         key=lambda item: item[1][cfg.dist_field],
         reverse=False,
     )
-    return [key for key, _ in sorted_results[: cfg.top_k]] if len(sorted_results) > cfg.top_k else [key for key, _ in sorted_results]
-    
-    
+    indices = [key for key, _ in sorted_results[: cfg.top_k]] if len(sorted_results) > cfg.top_k else [key for key, _ in sorted_results]
+    return indices, None
 
-def check_best_of_n_results(results_dict: dict, indices: list):
+
+def process_row_logprob_lp_rerank(row, verifier: ClassifierVerifier, cfg: SearchConfig):
+    log_probs = row["logprobs"]
+    results_keys = list(row["results"].keys())  # Get actual keys from results dict
+    results_keys_set = set(results_keys)
+    log_probs_lp = [logprob_lp_rerank(log_prob["cumulative_logprob"], log_prob["token_length"], cfg.logprob_lp_alpha) for log_prob in log_probs]
+    ascending_indices = np.argsort(log_probs_lp)
+    descending_indices = ascending_indices[::-1]
+    # Return keys matching the results dict key type, only for indices that exist in results
+    # Results keys might be strings or ints, so check both
+    reranked_keys = []
+    for index in descending_indices:
+        # Try both string and int versions of the index
+        if str(index) in results_keys_set:
+            reranked_keys.append(str(index))
+        elif index in results_keys_set:
+            reranked_keys.append(index)
+        if len(reranked_keys) >= cfg.top_k:
+            break
+    return reranked_keys, None
+        
+# def check_best_of_n_results(results_dict: dict, indices: list):
+#     is_correct = False 
+#     for index in indices:
+#         result = results_dict[index]
+#         if result["io_correct"]:
+#             is_correct = True
+#             break
+#     return is_correct
+
+def check_best_of_n_results(results_dict: dict, indices: list, exact_match_field: str = None, stripped_exact_match_field: str = None):
     is_correct = False 
+    c_dist = float('inf')
+    runtime_ok = False 
+    compile_ok = False 
+    io_percentage = 0.0
+    reloc_exact_match = False 
+    stripped_reloc_exact_match = False 
+    
+    # Use provided field or fall back to default
+    _exact_match_field = exact_match_field or "reloc_exact_match"
+    _stripped_exact_match_field = stripped_exact_match_field or "reloc_exact_match_stripped"
+    
     for index in indices:
         result = results_dict[index]
-        if result["io_correct"]:
-            is_correct = True
-            break
-    return is_correct
+        # object_exact_match implies io_correct — apply the same override here
+        # so that already-evaluated results on disk benefit without re-running
+        # the evaluator (reloc_exact_match is intentionally excluded because it
+        # requires correct symbol-name alignment, which we can't assume for
+        # stripped binaries).
+        sample_correct = result["io_correct"] or result.get("object_exact_match", False)
+        is_correct |= sample_correct
+        c_dist = min(c_dist, result["c_dist"])
+        runtime_ok |= not result["run_failed"] and not result["compilation_failed"]
+        compile_ok |= not result["compilation_failed"]
+        io_percentage = max(io_percentage, result["io_percentage"])
+        reloc_exact_match |= result.get(_exact_match_field, False)
+        stripped_reloc_exact_match |= result.get(_stripped_exact_match_field, False)
+    # Cap inf (compilation failed for all selected samples) at 1.0 so the mean stays finite
+    if c_dist == float('inf'):
+        c_dist = 1.0
+    return is_correct, c_dist, runtime_ok, compile_ok, io_percentage, reloc_exact_match, stripped_reloc_exact_match
 
 
 reranking_strategy_to_function = {
     "vanilla": process_row_vanilla_verification,
     "heuristic_pairwise": process_row_heuristic_pairwise_verification,
     "asm_dist": process_row_asm_dist_verification,
+    "logprob_lp": process_row_logprob_lp_rerank,
 }
     
 
@@ -473,45 +490,73 @@ def main(args: SearchConfig):
     output_dir.mkdir(parents=True, exist_ok=True)
 
     ## make verifier pipe, this is the re-ranker 
-    verifier = ClassifierVerifier(args) if args.verification_strategy != "asm_dist" else None
-    n_correct = 0 
+    verifier = ClassifierVerifier(args) if args.verification_strategy not in ["asm_dist", "logprob_lp"] else None
     n_total = 0 
     max_k = args.top_k
+    
     best_of_n_correct = {n: 0 for n in range(max_k + 1)}
+    best_of_n_c_distinct = {n: [] for n in range(max_k + 1)}
+    best_of_n_executed = {n: [] for n in range(max_k + 1)}
+    best_of_n_compiles = {n: [] for n in range(max_k + 1)}
+    best_of_n_io_percentage = {n: [] for n in range(max_k + 1)}
+    best_of_n_reloc_exact_match = {n: [] for n in range(max_k + 1)}
+    best_of_n_stripped_reloc_exact_match = {n: [] for n in range(max_k + 1)}
+    
     reranked_rows = []
 
     pbar = tqdm(
         total=len(results_df),
-        desc=f"Processing rows (correct: {n_correct}, total: {n_total}, accuracy: 0.00%)",
+        desc=f"Processing rows (correct: 0, total: {n_total}, accuracy: 0.00%)",
     )
     reranking_function = reranking_strategy_to_function[args.verification_strategy]
     for _, row in results_df.iterrows():
-        indices = reranking_function(row, verifier, args)
-        reranked_results = {key: row["results"][key] for key in indices}
+        indices, verification_scores = reranking_function(row, verifier, args)
+        # Filter out indices that don't exist in results (can happen if result was None)
+        indices = [key for key in indices if key in row["results"]]
+        reranked_results = {key: copy.deepcopy(row["results"][key]) for key in indices}
+        
+        # Merge verification scores into reranked_results
+        if verification_scores is not None:
+            for key in reranked_results:
+                if key in verification_scores:
+                    reranked_results[key]["verification_score"] = verification_scores[key]["verification_score"]
+                    reranked_results[key]["is_ambiguous"] = verification_scores[key]["is_ambiguous"]
 
         row_dict = row.to_dict()
         row_dict["reranked_indices"] = indices
         row_dict["reranked_results"] = reranked_results
         reranked_rows.append(row_dict)
 
-        is_correct = check_best_of_n_results(row["results"], indices)
-        if is_correct:
-            n_correct += 1
-
-        for n in range(1, max_k + 1):
-            prefix = indices[:n] if n <= len(indices) else indices
-            if prefix and check_best_of_n_results(row["results"], prefix):
-                best_of_n_correct[n] += 1
-
+        # is_correct = check_best_of_n_results(row["results"], indices)
+        
+        for n in range(max_k + 1):
+            is_correct, c_dist, runtime_ok, compile_ok, io_percentage, reloc_exact_match, stripped_reloc_exact_match = check_best_of_n_results(
+                row["results"], indices[:n], 
+                exact_match_field=args.exact_match_field,
+                stripped_exact_match_field=args.stripped_exact_match_field
+            )
+            best_of_n_correct[n] += is_correct
+            best_of_n_c_distinct[n].append(c_dist)
+            best_of_n_executed[n].append(runtime_ok)
+            best_of_n_compiles[n].append(compile_ok)
+            best_of_n_io_percentage[n].append(io_percentage)
+            best_of_n_reloc_exact_match[n].append(reloc_exact_match)
+            best_of_n_stripped_reloc_exact_match[n].append(stripped_reloc_exact_match)
         n_total += 1
-        accuracy = (n_correct / n_total * 100) if n_total else 0.0
+        pct_correct_at_1 = best_of_n_correct[1] / n_total if n_total else 0.0
+        pct_c_dist_at_1 = np.mean(best_of_n_c_distinct[1]) if best_of_n_c_distinct[1] else 1.0
+        pct_runtime_ok_at_1 = np.mean(best_of_n_executed[1]) if best_of_n_executed[1] else 0.0
+        pct_compile_ok_at_1 = np.mean(best_of_n_compiles[1]) if best_of_n_compiles[1] else 0.0
+        pct_io_percentage_at_1 = np.mean(best_of_n_io_percentage[1]) if best_of_n_io_percentage[1] else 0.0
+        pct_reloc_exact_match_at_1 = np.mean(best_of_n_reloc_exact_match[1]) if best_of_n_reloc_exact_match[1] else 0.0
+        pct_stripped_reloc_exact_match_at_1 = np.mean(best_of_n_stripped_reloc_exact_match[1]) if best_of_n_stripped_reloc_exact_match[1] else 0.0
         pbar.set_description(
-            f"Processing rows (correct: {n_correct}, total: {n_total}, accuracy: {accuracy:.2f}%)"
+            f"Processing rows (@1: total: {n_total}, accuracy: {pct_correct_at_1:.2f}%, c_dist: {pct_c_dist_at_1:.2f}%, runtime_ok: {pct_runtime_ok_at_1:.2f}%, compile_ok: {pct_compile_ok_at_1:.2f}%, io_percentage: {pct_io_percentage_at_1:.2f}%)"
         )
         pbar.update(1)
     pbar.close()
-    final_accuracy = (n_correct / n_total * 100) if n_total else 0.0
-    print(f"Accuracy: {final_accuracy:.2f}%")
+    final_accuracy = (best_of_n_correct[1] / n_total * 100) if n_total else 0.0
+    print(f"Accuracy @1: {final_accuracy:.2f}%")
 
     reranked_path = output_dir / "reranked_results.jsonl"
     with reranked_path.open("w") as f:
@@ -522,7 +567,13 @@ def main(args: SearchConfig):
     best_of_n_stats = {
         str(n): {
             "correct": best_of_n_correct[n],
-            "accuracy": (best_of_n_correct[n] / n_total) if n_total else None,
+            "accuracy": (best_of_n_correct[n] / n_total) if n_total else 0.0,
+            "c_dist": np.mean(best_of_n_c_distinct[n]) if best_of_n_c_distinct[n] else 1.0,
+            "runtime_ok": np.mean(best_of_n_executed[n]) if best_of_n_executed[n] else 0.0,
+            "compile_ok": np.mean(best_of_n_compiles[n]) if best_of_n_compiles[n] else 0.0,
+            "io_percentage": np.mean(best_of_n_io_percentage[n]) if best_of_n_io_percentage[n] else 0.0,
+            "reloc_exact_match": np.mean(best_of_n_reloc_exact_match[n]) if best_of_n_reloc_exact_match[n] else 0.0,
+            "stripped_reloc_exact_match": np.mean(best_of_n_stripped_reloc_exact_match[n]) if best_of_n_stripped_reloc_exact_match[n] else 0.0,
         }
         for n in range(max_k + 1)
     }

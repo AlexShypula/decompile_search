@@ -1,0 +1,38 @@
+bin_dir: /workspaces/decompile_search/data/downstream/juliet-test-suite-c/bin_subset_ceiling_O2
+binary_suffix: -stripped
+ghidra_workers: 50
+output_dir: /workspaces/decompile_search/data/downstream/juliet-test-suite-c/batch_output_ceiling_O2
+source_output_dir: /workspaces/decompile_search/data/downstream/juliet-test-suite-c/source_subset_ceiling_O2_redo_0425
+stripped: null
+decompile_column: strip_decompile_-O2
+extract_original_bytes: true
+model_name: LLM4Binary/llm4decompile-22b-v2
+inference_devices: 0,1,2,3
+tensor_parallel_size: 4
+max_model_len: 8192
+gpu_memory_utilization: 0.9
+num_samples: 32
+temperature: 0.7
+top_p: 0.9
+max_tokens: 8192
+stop_sequences:
+- '#'
+- "\n\n\n"
+max_batch_size: 32
+add_header_to_prompt: true
+opt_level: O2
+compiler_flags: -O2 -fno-inline -fno-builtin -lm
+eval_stripped_bytes: true
+n_jobs: 50
+max_generations: null
+logprob_alpha: 0.6
+verifier_model_path: /workspaces/decompile_search/data/models/verifier-late-december/O0_O2_32b_classifier_big_object_corrected_stripped/checkpoint-9200
+verifier_devices: 0,1,2,3
+limit: null
+debug: false
+stages:
+- prepare
+- infer
+- evaluate
+- rerank
+- merge

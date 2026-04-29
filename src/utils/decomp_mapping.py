@@ -140,3 +140,31 @@ def compile_decompile_mapping_pipeline(row: Dict[str, Any],
         "stripped_decomp_mapping_str": json.dumps(stripped_decomp_mapping),
         "unstripped_sym_dict": all_syms,
     }
+    
+    
+PROMPT_FOR_LLM = """
+# Here are some examples of mapping source code identifiers to canonicalized decompiled identifiers: 
+
+# here are the inputs
+{EXAMPLE_1_PROMPT}
+
+# here is the target dictionary
+{EXAMPLE_1_DICT}
+
+# here are the inputs
+{EXAMPLE_2_PROMPT}
+
+# here is the target dictionary
+{EXAMPLE_2_DICT}
+
+# here are the inputs
+{EXAMPLE_3_PROMPT}
+
+# here is the target dictionary
+{EXAMPLE_3_DICT}
+
+# now please predict the mapping for the following inputs:
+{INPUT_PROMPT}
+"""
+
+

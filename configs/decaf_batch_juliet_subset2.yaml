@@ -1,0 +1,56 @@
+# Batch pipeline config for Juliet Test Suite bin_subset_2.
+#
+# Usage:
+#   python scripts/decaf_batch_pipeline.py --config configs/decaf_batch_juliet_subset2.yaml
+#   python scripts/decaf_batch_pipeline.py --config configs/decaf_batch_juliet_subset2.yaml \
+#       --stage prepare
+
+# ── Batch-specific ────────────────────────────────────────────────────────────
+bin_dir: "data/downstream/juliet-test-suite-c/bin_subset_2"
+binary_suffix: "-stripped"
+ghidra_workers: 50
+# Output dirs will be auto-derived as source_subset_2_{logprob,bytewise,vanilla}/
+# alongside bin_subset_2.  Override here if needed:
+# source_output_dir: "data/downstream/juliet-test-suite-c/source_subset_2"
+
+# ── Stage 1: prepare ─────────────────────────────────────────────────────────
+output_dir: "data/downstream/juliet-test-suite-c/batch_output_subset_2"
+stripped: null               # auto-detect per binary (FUN_* → stripped=True)
+decompile_column: "strip_decompile_-O0"
+extract_original_bytes: true
+
+# ── Stage 2: infer ────────────────────────────────────────────────────────────
+model_name: "LLM4Binary/llm4decompile-22b-v2"
+inference_devices: "4,5,6,7"
+tensor_parallel_size: 4
+max_model_len: 8192
+gpu_memory_utilization: 0.9
+num_samples: 32
+temperature: 0.7
+top_p: 0.9
+max_tokens: 4096
+stop_sequences: ["#", "\n\n\n"]
+max_batch_size: 16
+add_header_to_prompt: true
+opt_level: "O0"
+
+# ── Stage 3: evaluate ────────────────────────────────────────────────────────
+compiler_flags: "-O0 -fno-inline -fno-builtin -lm"
+eval_stripped_bytes: true
+n_jobs: 50
+max_generations: null
+
+# ── Stage 4: rerank ──────────────────────────────────────────────────────────
+logprob_alpha: 0.6
+verifier_model_path: "/workspaces/decompile_search/data/models/verifier-late-december/O0_O2_32b_classifier_big_object_corrected_stripped/checkpoint-9200"
+verifier_devices: "4,5,6,7"
+
+# ── General ───────────────────────────────────────────────────────────────────
+limit: null
+debug: false
+stages:
+  - prepare
+  - infer
+  - evaluate
+  - rerank
+  - merge
