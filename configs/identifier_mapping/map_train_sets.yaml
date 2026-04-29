@@ -1,0 +1,37 @@
+input_jsonl:
+  - /workspaces/decompile_search/data/exebench_mining/stripped_mining/train_real_simple_io_results_successful_ed_repaired_successful.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/stripped_mining/train_real_simple_io_results_successful_ed_repaired_successful.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/stripped_mining/synth_simple_io_results_successful_ed_repaired_successful.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/stripped_mining/synth_simple_io_results_successful_ed_repaired_successful.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/stripped_mining/synth_rich_results_successful_ed_repaired_successful.jsonl
+  - /workspaces/decompile_search/data/exebench_mining/stripped_mining/synth_rich_results_successful_ed_repaired_successful.jsonl
+
+input_columns:
+  - "strip_decompile_-O0"
+  - "strip_decompile_-O2"
+  - "strip_decompile_-O0"
+  - "strip_decompile_-O2"
+  - "strip_decompile_-O0"
+  - "strip_decompile_-O2"
+
+opt_levels:
+  - "-O0"
+  - "-O2"
+  - "-O0"
+  - "-O2"
+  - "-O0"
+  - "-O2"
+
+data_type:
+  - "real"
+  - "real"
+  - "synthetic"
+  - "synthetic"
+  - "synthetic"
+  - "synthetic"
+
+output_directory: /workspaces/decompile_search/data/exebench_mining/identifier_mapping/train_sets
+
+n_jobs: 70
+compiler_flags: "-lm -pipe"
+debug: false
